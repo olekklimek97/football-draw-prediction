@@ -1,0 +1,29 @@
+{
+  "created": "2026-03-13T18:46:59.025721",
+  "n_features": 20,
+  "features": [
+    "home_recent_draws",
+    "home_draw_rate",
+    "home_avg_goals_scored",
+    "home_avg_goals_conceded",
+    "away_recent_draws",
+    "away_draw_rate",
+    "away_avg_goals_scored",
+    "away_avg_goals_conceded",
+    "combined_draw_rate",
+    "goal_difference_balance",
+    "defensive_strength",
+    "h2h_matches",
+    "h2h_draws",
+    "h2h_draw_rate",
+    "h2h_recent_draws",
+    "league_draw_rate",
+    "league_recent_draw_rate",
+    "month",
+    "day_of_week",
+    "is_weekend"
+  ],
+  "model_type": "GradientBoosting",
+  "early_stopping": true,
+  "smart_defaults": true
+}
