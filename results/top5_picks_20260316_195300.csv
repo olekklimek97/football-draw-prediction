@@ -1,0 +1,4 @@
+week,date,home_team,away_team,league,confidence,prob_model,draw_odds,is_draw
+6,2025-11-24,Sassuolo,Pisa,Serie A,96.9573408251145,0.5175702811244981,3.2,1
+15,2026-01-31,Augsburg,St Pauli,Bundesliga,78.32614126463659,0.35382652158486533,3.3,0
+16,2026-02-08,Alaves,Getafe,La Liga,81.08646955399497,0.40653523183643664,2.8,0
