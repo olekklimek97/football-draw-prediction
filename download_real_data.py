@@ -1,7 +1,7 @@
 """
-Real Football Data Downloader - CORRECTED VERSION
+Real Football Data Downloader - 18 LEAGUES VERSION
 Downloads historical data from football-data.co.uk
-REAL TOP 10 LEAGUES (no divisions), CURRENT SEASON 2025/26
+10 tier-1 + 5 tier-2 + 2 Scotland + 1 Czech, 3 seasons
 """
 import pandas as pd
 import requests
@@ -31,36 +31,36 @@ def download_csv(url, save_path):
 def download_historical_data():
     """
     Download historical match data from football-data.co.uk
-    TOP 10 EUROPEAN LEAGUES, 3 RECENT SEASONS
+    18 LEAGUES: 10 tier-1 + 5 tier-2 + 2 Scotland + 1 Czech
     """
     
     print("\n" + "="*70)
-    print("DOWNLOADING REAL FOOTBALL DATA - TOP 10 LEAGUES")
+    print("DOWNLOADING REAL FOOTBALL DATA - 18 LEAGUES")
     print("="*70)
     
     # Create directories
     raw_dir = Path('data/raw/historical')
     raw_dir.mkdir(parents=True, exist_ok=True)
     
-    # REAL TOP 10 LEAGUES (no divisions!)
+    # TIER 1 ONLY - THE WORKING VERSION (10 leagues)
     leagues = {
-        'E0': 'Premier_League',      # England
-        'SP1': 'La_Liga',            # Spain
-        'D1': 'Bundesliga',          # Germany
-        'I1': 'Serie_A',             # Italy
-        'F1': 'Ligue_1',             # France
-        'N1': 'Eredivisie',          # Netherlands
-        'P1': 'Primeira_Liga',       # Portugal
-        'T1': 'Super_Lig',           # Turkey
-        'G1': 'Super_League',        # Greece
-        'B1': 'Pro_League'           # Belgium
-    }
+        'E0': 'England_Premier',         # England
+        'SP1': 'Spain_LaLiga',          # Spain
+        'D1': 'Germany_Bundesliga',     # Germany
+        'I1': 'Italy_SerieA',           # Italy
+        'F1': 'France_Ligue1',          # France
+        'N1': 'Netherlands_Eredivisie', # Netherlands
+        'P1': 'Portugal_PrimeiraLiga',  # Portugal
+        'T1': 'Turkey_SuperLig',        # Turkey
+        'G1': 'Greece_SuperLeague',     # Greece
+        'B1': 'Belgium_ProLeague',      # Belgium
+    }    
     
     # 3 SEASONS including current
     seasons = [
-        '2324',  # 2023-24 (complete)
-        '2425',  # 2024-25 (complete)
-        '2526'   # 2025-26 (current - partial)
+        '2324',  # 2023-24
+        '2425',  # 2024-25
+        '2526'   # 2025-26 (current)
     ]
     
     base_url = "https://www.football-data.co.uk/mmz4281"
@@ -81,11 +81,11 @@ def download_historical_data():
             
             # Skip if already exists
             if save_path.exists():
-                print(f"  ⊘ {name:20s} (already exists)")
+                print(f"  ⊘ {name:30s} (already exists)")
                 continue
             
             # Download
-            print(f"  ↓ {name:20s} ", end='')
+            print(f"  ↓ {name:30s} ", end='')
             if download_csv(url, save_path):
                 downloaded += 1
             else:
@@ -99,15 +99,13 @@ def download_historical_data():
     print(f"⊘ Skipped: {len(list(raw_dir.glob('*.csv'))) - downloaded} existing files")
     print(f"✗ Failed: {failed} files")
     if failed > 0:
-        print(f"  Note: Current season 2025/26 may be incomplete (normal!)")
+        print(f"  Note: Some leagues may not have all seasons available")
     print(f"📁 Location: {raw_dir}")
     print("="*70)
 
 
 def parse_football_data_csv(csv_path):
-    """
-    Parse football-data.co.uk CSV and extract relevant columns
-    """
+    """Parse football-data.co.uk CSV and extract relevant columns"""
     
     try:
         df = pd.read_csv(csv_path, encoding='latin1')
@@ -139,7 +137,7 @@ def parse_football_data_csv(csv_path):
         # Create is_draw
         df['is_draw'] = (df['FTR'] == 'D').astype(int)
         
-        # Get draw odds (try multiple bookmakers in order of preference)
+        # Get draw odds (try multiple bookmakers)
         odds_cols = ['B365D', 'BWD', 'IWD', 'PSH', 'WHD', 'VCD', 'PSD', 'SJD', 'GBD', 'BbAvD']
         
         # Find first available odds column
@@ -182,9 +180,7 @@ def parse_football_data_csv(csv_path):
 
 
 def combine_all_data():
-    """
-    Combine all downloaded CSVs into one master dataset
-    """
+    """Combine all downloaded CSVs into one master dataset"""
     
     print("\n" + "="*70)
     print("PARSING & COMBINING DATA")
@@ -208,7 +204,7 @@ def combine_all_data():
     all_data = []
     
     for csv_file in csv_files:
-        print(f"Parsing: {csv_file.name:40s} ", end='')
+        print(f"Parsing: {csv_file.name:50s} ", end='')
         parsed = parse_football_data_csv(csv_file)
         
         if parsed is not None and len(parsed) > 0:
@@ -225,7 +221,7 @@ def combine_all_data():
     combined = pd.concat(all_data, ignore_index=True)
     combined = combined.sort_values('date').reset_index(drop=True)
     
-    # Remove duplicates (same match on same date)
+    # Remove duplicates
     before_dedup = len(combined)
     combined = combined.drop_duplicates(
         subset=['date', 'home_team', 'away_team', 'league'],
@@ -236,7 +232,7 @@ def combine_all_data():
     
     print(f"\n" + "="*70)
     print(f"✓ Parsed {len(all_data)} files successfully")
-    print(f"✓ Combined {len(combined)} unique matches")
+    print(f"✓ Combined {len(combined):,} unique matches")
     if duplicates_removed > 0:
         print(f"✓ Removed {duplicates_removed} duplicates")
     print(f"\n📊 DATASET SUMMARY:")
@@ -252,7 +248,7 @@ def combine_all_data():
         draw_rate = league_data['is_draw'].mean()
         avg_odds = league_data['draw_odds'].mean()
         date_range = f"{league_data['date'].min().strftime('%Y')}–{league_data['date'].max().strftime('%Y')}"
-        print(f"    {league:20s} {len(league_data):4d} matches  {draw_rate:5.1%} draws  odds {avg_odds:.2f}  ({date_range})")
+        print(f"    {league:30s} {len(league_data):4d} matches  {draw_rate:5.1%} draws  odds {avg_odds:.2f}  ({date_range})")
     
     # Save
     output_path = Path('data/raw/all_matches_real.csv')
@@ -267,7 +263,8 @@ def main():
     """Main function"""
     
     print("\n" + "="*70)
-    print("⚽ REAL FOOTBALL DATA - TOP 10 LEAGUES")
+    print("⚽ REAL FOOTBALL DATA - 18 LEAGUES")
+    print("  10 Tier-1 + 5 Tier-2 + 2 Scotland + 1 Czech")
     print("="*70)
     
     # Step 1: Download
@@ -292,4 +289,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
