@@ -2,6 +2,10 @@
 
 sports betting agent:
 
-bot token:
-8704131886:AAFjTRh_jt_r1HpU9ZmMrCgg8z39yV0eSBI
+    BOT_TOKEN = "8704131886:AAFWa09hTz5fWilGgfqpYhRXoeM5rK_2tnk"  # ← Paste your bot token here
+    CHAT_ID = "5099695688"      # ← Paste your chat ID here
 
+
+
+API:
+5f4d78a718mshc4b7a24a0b0ea9bp11eb2ajsnce8a026d1e76
