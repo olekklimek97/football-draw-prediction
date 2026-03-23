@@ -1,177 +1,303 @@
 """
-Fetch upcoming matches from API-Football
+Fetch upcoming fixtures from football-data.co.uk
+FREE, has ODDS, all 10 leagues - WITH PROPER FILTERING & CACHING
 """
-import os
-import requests
 import pandas as pd
 from pathlib import Path
 from datetime import datetime, timedelta
-import time
+import os
 
 
-API_KEY = "5f4d78a718mshc4b7a24a0b0ea9bp11eb2ajsnce8a026d1e76"
-API_HOST = "api-football-v1.p.rapidapi.com"
+# ====================== CONFIG ======================
+FIXTURES_URL = "https://www.football-data.co.uk/fixtures.csv"
+CACHE_FILE = Path('data/cache/fixtures_cache.csv')
+CACHE_TIMESTAMP_FILE = Path('data/cache/fixtures_timestamp.txt')
+CACHE_MAX_AGE_HOURS = 1  # Redownload after 1 hour
+DAYS_AHEAD = 14  # Only show fixtures within next 14 days
+# ====================================================
 
-# Map league IDs (API-Football uses different IDs)
+
+# Map their league codes to our names
 LEAGUE_MAP = {
-    'Premier League': 39,      # England
-    'La Liga': 140,            # Spain
-    'Bundesliga': 78,          # Germany
-    'Serie A': 135,            # Italy
-    'Ligue 1': 61,             # France
-    'Eredivisie': 88,          # Netherlands
-    'Primeira Liga': 94,       # Portugal
-    'Super Lig': 203,          # Turkey
-    'Super League': 197,       # Greece
-    'Pro League': 144          # Belgium
+    'E0': 'Premier League',
+    'SP1': 'La Liga',
+    'D1': 'Bundesliga',
+    'I1': 'Serie A',
+    'F1': 'Ligue 1',
+    'N1': 'Eredivisie',
+    'P1': 'Primeira Liga',
+    'T1': 'Super Lig',
+    'G1': 'Super League',
+    'B1': 'Pro League'
 }
 
 
-def fetch_fixtures(league_id, season=2026):
-    """
-    Fetch upcoming fixtures for a league
+def is_cache_valid():
+    """Check if cached file exists and is recent enough"""
     
-    Free tier limit: 100 requests/day
-    """
-    
-    url = "https://api-football-v1.p.rapidapi.com/v3/fixtures"
-    
-    headers = {
-        "X-RapidAPI-Key": API_KEY,
-        "X-RapidAPI-Host": API_HOST
-    }
-    
-    # Get fixtures for next 7 days
-    date_from = datetime.now().strftime('%Y-%m-%d')
-    date_to = (datetime.now() + timedelta(days=7)).strftime('%Y-%m-%d')
-    
-    params = {
-        'league': league_id,
-        'season': season,
-        'from': date_from,
-        'to': date_to
-    }
+    if not CACHE_FILE.exists() or not CACHE_TIMESTAMP_FILE.exists():
+        return False
     
     try:
-        response = requests.get(url, headers=headers, params=params, timeout=10)
+        with open(CACHE_TIMESTAMP_FILE, 'r') as f:
+            timestamp_str = f.read().strip()
         
-        if response.status_code == 200:
-            data = response.json()
-            return data.get('response', [])
+        cache_time = datetime.fromisoformat(timestamp_str)
+        age_hours = (datetime.now() - cache_time).total_seconds() / 3600
+        
+        if age_hours < CACHE_MAX_AGE_HOURS:
+            print(f"✅ Using cached data (age: {age_hours:.1f} hours)")
+            return True
         else:
-            print(f"❌ Error {response.status_code}: {response.text}")
-            return []
+            print(f"⚠️  Cache expired (age: {age_hours:.1f} hours > {CACHE_MAX_AGE_HOURS} hour limit)")
+            return False
             
     except Exception as e:
-        print(f"❌ Request failed: {e}")
-        return []
+        print(f"⚠️  Cache check failed: {e}")
+        return False
 
 
-def parse_fixtures(fixtures, league_name):
-    """Convert API response to our format"""
+def save_cache(df):
+    """Save downloaded data to cache"""
     
-    matches = []
+    try:
+        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        
+        # Save CSV
+        df.to_csv(CACHE_FILE, index=False)
+        
+        # Save timestamp
+        with open(CACHE_TIMESTAMP_FILE, 'w') as f:
+            f.write(datetime.now().isoformat())
+        
+        print(f"💾 Cached for future use")
+        
+    except Exception as e:
+        print(f"⚠️  Cache save failed: {e}")
+
+
+def parse_date_flexible(date_str):
+    """
+    Parse date with multiple format support
+    Handles both 2-digit and 4-digit years
+    """
     
-    for fixture in fixtures:
+    if pd.isna(date_str):
+        return None
+    
+    # Try different formats
+    formats = [
+        '%d/%m/%Y',  # 23/03/2026 (4-digit year)
+        '%d/%m/%y',  # 23/03/26 (2-digit year)
+        '%d-%m-%Y',  # 23-03-2026
+        '%Y-%m-%d',  # 2026-03-23
+    ]
+    
+    for fmt in formats:
         try:
-            match = {
-                'date': fixture['fixture']['date'],
-                'home_team': fixture['teams']['home']['name'],
-                'away_team': fixture['teams']['away']['name'],
-                'league': league_name,
-                'fixture_id': fixture['fixture']['id'],
-                'venue': fixture['fixture']['venue']['name'],
-                'status': fixture['fixture']['status']['short']
-            }
-            
-            # Get odds if available (not always in free tier)
-            if 'odds' in fixture and fixture['odds']:
-                # Try to get draw odds
-                for bookmaker in fixture['odds'].get('bookmakers', []):
-                    for bet in bookmaker.get('bets', []):
-                        if bet['name'] == 'Match Winner':
-                            for value in bet['values']:
-                                if value['value'] == 'Draw':
-                                    match['draw_odds'] = float(value['odd'])
-                                    break
-            
-            matches.append(match)
-            
-        except Exception as e:
-            print(f"⚠️ Error parsing fixture: {e}")
+            return pd.to_datetime(date_str, format=fmt)
+        except:
             continue
     
-    return matches
-
-
-def fetch_all_upcoming_matches():
-    """
-    Fetch upcoming matches from all leagues
-    
-    WARNING: Uses 10 API calls (10% of daily limit!)
-    """
-    
-    if not API_KEY:
-        print("❌ API_FOOTBALL_KEY not set!")
-        print("   Set it: set API_FOOTBALL_KEY=your_key")
+    # Last resort: let pandas guess
+    try:
+        return pd.to_datetime(date_str)
+    except:
         return None
+
+
+def download_fixtures():
+    """Download fixtures CSV from website"""
+    
+    print("⬇️  Downloading from football-data.co.uk...")
+    
+    try:
+        df = pd.read_csv(FIXTURES_URL)
+        print(f"✅ Downloaded {len(df)} total rows")
+        
+        # Save to cache
+        save_cache(df)
+        
+        return df
+        
+    except Exception as e:
+        print(f"❌ Download failed: {e}")
+        
+        # Try to use expired cache as fallback
+        if CACHE_FILE.exists():
+            print("⚠️  Using expired cache as fallback...")
+            return pd.read_csv(CACHE_FILE)
+        
+        return None
+
+
+def fetch_upcoming_fixtures(days_ahead=DAYS_AHEAD, use_cache=True):
+    """
+    Fetch upcoming fixtures from football-data.co.uk
+    
+    Args:
+        days_ahead: Only return fixtures within next N days
+        use_cache: If True, use cached data if available
+    
+    Returns:
+        DataFrame with upcoming matches + odds
+    """
     
     print("\n" + "="*70)
-    print("📥 FETCHING UPCOMING MATCHES FROM API-FOOTBALL")
+    print("📥 FETCHING UPCOMING FIXTURES FROM FOOTBALL-DATA.CO.UK")
     print("="*70)
+    print(f"📅 Filter: Next {days_ahead} days only")
+    print(f"🌐 Source: {FIXTURES_URL}")
+    print()
     
-    all_matches = []
+    # Check cache first
+    if use_cache and is_cache_valid():
+        df = pd.read_csv(CACHE_FILE)
+    else:
+        df = download_fixtures()
+        if df is None:
+            return None
     
-    for league_name, league_id in LEAGUE_MAP.items():
-        print(f"\n🔍 Fetching {league_name} (ID: {league_id})...")
-        
-        fixtures = fetch_fixtures(league_id)
-        
-        if fixtures:
-            matches = parse_fixtures(fixtures, league_name)
-            all_matches.extend(matches)
-            print(f"✓ Found {len(matches)} upcoming matches")
-        else:
-            print(f"⚠️ No fixtures found")
-        
-        # Rate limiting: wait 1 second between requests
-        time.sleep(1)
+    print()
     
-    if not all_matches:
-        print("\n❌ No upcoming matches found!")
+    # Filter for our leagues only
+    df = df[df['Div'].isin(LEAGUE_MAP.keys())].copy()
+    print(f"📊 Filtered to {len(df)} fixtures in our 10 leagues")
+    
+    if len(df) == 0:
+        print("\n❌ No fixtures found for our leagues!")
         return None
     
-    # Convert to DataFrame
-    df = pd.DataFrame(all_matches)
-    df['date'] = pd.to_datetime(df['date'])
+    # Map league codes to names
+    df['league'] = df['Div'].map(LEAGUE_MAP)
     
-    print(f"\n" + "="*70)
-    print(f"✅ TOTAL: {len(df)} upcoming matches")
-    print(f"📅 Date range: {df['date'].min()} → {df['date'].max()}")
-    print("="*70)
+    # Parse date with flexible parser
+    print(f"📅 Parsing dates...")
+    df['date'] = df['Date'].apply(parse_date_flexible)
     
-    # Save to file
-    output_path = Path('data/raw/upcoming_matches.csv')
+    # Remove rows with unparseable dates
+    before_count = len(df)
+    df = df[df['date'].notna()].copy()
+    after_count = len(df)
+    
+    if before_count > after_count:
+        print(f"⚠️  Removed {before_count - after_count} rows with invalid dates")
+    
+    # DEBUG: Show what dates we have BEFORE filtering
+    print(f"\n🔍 DEBUG - Dates in CSV:")
+    print(f"   Today: {pd.Timestamp.now().strftime('%Y-%m-%d')}")
+    print(f"   Earliest fixture: {df['date'].min()}")
+    print(f"   Latest fixture: {df['date'].max()}")
+    print(f"   Sample dates from CSV:")
+    for i, date in enumerate(df['date'].head(10), 1):
+        print(f"      {i}. {date}")
+    
+    # DATE FILTER: Only upcoming matches within specified days
+    now = pd.Timestamp.now()
+    cutoff_date = now + pd.Timedelta(days=days_ahead)
+    
+    print(f"\n   Filter range: {now.strftime('%Y-%m-%d')} to {cutoff_date.strftime('%Y-%m-%d')}")
+    print(f"   Looking for dates >= {now} AND <= {cutoff_date}")
+    
+    df = df[(df['date'] >= now) & (df['date'] <= cutoff_date)].copy()
+    
+    print(f"\n✅ Filtered to {len(df)} fixtures within next {days_ahead} days")
+    
+    if len(df) == 0:
+        print(f"\n⚠️  No fixtures in next {days_ahead} days!")
+        print(f"   Try increasing days_ahead parameter")
+        return None
+    
+    # Rename columns to our format
+    df = df.rename(columns={
+        'HomeTeam': 'home_team',
+        'AwayTeam': 'away_team',
+        'BbAvD': 'draw_odds'  # Best Bet Average Draw odds
+    })
+    
+    # Select relevant columns
+    columns_to_keep = ['date', 'home_team', 'away_team', 'league', 'draw_odds']
+    df = df[columns_to_keep].copy()
+    
+    # Remove matches without odds
+    before_odds = len(df)
+    df = df[df['draw_odds'].notna()].copy()
+    after_odds = len(df)
+    
+    if before_odds > after_odds:
+        print(f"⚠️  Removed {before_odds - after_odds} fixtures without draw odds")
+    
+    if len(df) == 0:
+        print(f"\n⚠️  No fixtures with odds in next {days_ahead} days!")
+        return None
+    
+    # Sort by date
+    df = df.sort_values('date')
+    
+    print(f"\n📅 Date range: {df['date'].min().strftime('%Y-%m-%d')} → {df['date'].max().strftime('%Y-%m-%d')}")
+    print(f"💰 All {len(df)} fixtures have draw odds! ✅")
+    
+    # Save to output
+    output_path = Path('data/raw/upcoming_fixtures.csv')
     output_path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(output_path, index=False)
-    print(f"\n✓ Saved to: {output_path}")
+    
+    print(f"\n💾 Saved to: {output_path}")
+    
+    # Show breakdown by league
+    print("\n📊 FIXTURES BY LEAGUE:")
+    for league in sorted(df['league'].unique()):
+        count = len(df[df['league'] == league])
+        avg_odds = df[df['league'] == league]['draw_odds'].mean()
+        print(f"   {league:25s} {count:2d} fixtures (avg draw odds: {avg_odds:.2f})")
+    
+    # Show breakdown by date
+    print("\n📅 FIXTURES BY DATE:")
+    for date in df['date'].dt.date.unique()[:7]:  # Show first 7 days
+        count = len(df[df['date'].dt.date == date])
+        date_str = pd.Timestamp(date).strftime('%A, %d %B')
+        print(f"   {date_str:30s} {count:2d} fixtures")
+    
+    print("="*70)
     
     return df
 
 
+def clear_cache():
+    """Clear cached data"""
+    
+    if CACHE_FILE.exists():
+        os.remove(CACHE_FILE)
+        print("✅ Cache cleared")
+    
+    if CACHE_TIMESTAMP_FILE.exists():
+        os.remove(CACHE_TIMESTAMP_FILE)
+
+
 def main():
-    """Fetch and display upcoming matches"""
+    """Fetch upcoming fixtures"""
     
-    upcoming = fetch_all_upcoming_matches()
+    # CLEAR CACHE FIRST!
+    clear_cache()
     
-    if upcoming is not None:
-        print("\n📊 UPCOMING MATCHES BY LEAGUE:")
-        for league in upcoming['league'].unique():
-            league_matches = upcoming[upcoming['league'] == league]
-            print(f"  {league:25s} {len(league_matches):2d} matches")
-        
-        print("\n💡 Next: Run feature engineering on these matches!")
-        print("   Then update bot to use them!")
+    fixtures = fetch_upcoming_fixtures(days_ahead=14, use_cache=False)
+    
+    if fixtures is not None:
+        print("\n✅ SUCCESS!")
+        print(f"\n✓ Got {len(fixtures)} upcoming fixtures")
+        print(f"✓ All have draw odds!")
+        print(f"✓ Date range: next {DAYS_AHEAD} days")
+        print(f"✓ Saved to: data/raw/upcoming_fixtures.csv")
+        print(f"\n💡 Next step: Calculate features for these matches!")
+    else:
+        print("\n❌ Failed to fetch fixtures")
+        print("\n💡 Possible fixes:")
+        print("   1. Increase days_ahead (try 21 or 30)")
+        print("   2. Check internet connection")
+        print("   3. Clear cache: fetch_upcoming_fixtures(use_cache=False)")
+    
+    # Pause so window doesn't close
+    input("\n\nPress ENTER to exit...")
 
 
 if __name__ == "__main__":
