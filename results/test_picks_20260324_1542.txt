@@ -1,0 +1,21 @@
+DRAW PREDICTIONS
+Generated: Tuesday, 24 March 2026 at 15:42
+MODE: TEST (past fixtures)
+==================================================
+
+#1  Estrela vs Casa Pia
+    Date:        Fri 20 Mar
+    League:      Primeira Liga
+    Confidence:  61/100
+    Probability: 30%
+    Odds:        3.09
+    Edge:        -2.3%
+
+#2  Toulouse vs Lorient
+    Date:        Sat 21 Mar
+    League:      Ligue 1
+    Confidence:  59/100
+    Probability: 29%
+    Odds:        3.15
+    Edge:        -2.8%
+
