@@ -1,9 +1,7 @@
 """
 Train Model for Draw Predictions - v2
-- Fixed confidence formula (proper spread, not everything at 100)
-- min_confidence lowered to 60 (was 80, which collapsed everything)
-- ROI calculation added
-- Weekly grouping validation
+- Trains on ALL 10 leagues (league filtering happens at prediction time)
+- 28 features | 7 seasons | Fixed confidence formula | ROI calculation
 """
 import pandas as pd
 import numpy as np
@@ -34,21 +32,14 @@ def calculate_confidence_score(row):
     Confidence score with proper spread across 0-100 range.
 
     Components:
-      - Model probability: 0-50 pts  (scaled for realistic 0.25-0.50 range)
+      - Model probability: 0-50 pts  (0.25→0, 0.50→50, linear)
       - Edge vs market:    0-30 pts  (only when odds available)
       - ELO closeness:     0-20 pts  (evenly matched teams draw more)
-
-    Examples:
-      0.30 prob + no edge  + avg ELO diff → ~22 pts
-      0.35 prob + small edge + avg ELO diff → ~38 pts
-      0.45 prob + strong edge + close ELO → ~88 pts
     """
     score = 0
-
-    prob = row['prob_model']
+    prob  = row['prob_model']
 
     # 1. Model probability (0-50 points)
-    # 0.25 → 0 pts, 0.50 → 50 pts, linear
     score += min(max((prob - 0.25) / 0.25 * 50, 0), 50)
 
     # 2. Edge vs market (0-30 points)
@@ -93,8 +84,8 @@ def select_top_picks_weekly(df, min_prob=0.29, min_confidence=60,
         if len(filtered) < 3:
             continue
 
-        top_week             = filtered.nlargest(min(target_picks, len(filtered)), 'confidence').copy()
-        top_week['week_id']  = str(week)
+        top_week            = filtered.nlargest(min(target_picks, len(filtered)), 'confidence').copy()
+        top_week['week_id'] = str(week)
         all_picks.append(top_week)
 
     if not all_picks:
@@ -104,7 +95,9 @@ def select_top_picks_weekly(df, min_prob=0.29, min_confidence=60,
 
 
 def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
-    """Validate with weekly grouping + ROI calculation"""
+    """Validate with weekly grouping + after-tax ROI"""
+
+    TAX = 0.12  # Polish betting tax
 
     print("\n" + "="*70)
     print("🎯 WEEKLY VALIDATION")
@@ -123,7 +116,6 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
     test_df['prob_model'] = y_proba
     test_df['confidence'] = test_df.apply(calculate_confidence_score, axis=1)
 
-    # Show raw distribution before filtering
     print(f"\n📊 RAW PREDICTIONS (before filtering):")
     print(f"  Probability range:  {y_proba.min():.1%} – {y_proba.max():.1%}")
     print(f"  Avg probability:    {y_proba.mean():.1%}")
@@ -139,7 +131,6 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
 
     if len(picks) == 0:
         print("\n❌ No picks passed filters!")
-        print("   Try lowering --min_confidence or --min_prob")
         return None
 
     total_picks = len(picks)
@@ -156,29 +147,46 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
 
     if 'draw_odds' in picks.columns and picks['draw_odds'].notna().any():
         picks_with_odds = picks[picks['draw_odds'].notna()].copy()
-        print(f"  Avg odds:                {picks_with_odds['draw_odds'].mean():.2f}")
+        avg_odds        = picks_with_odds['draw_odds'].mean()
+        print(f"  Avg odds:                {avg_odds:.2f}")
 
         picks_with_odds['prob_market'] = 1 / picks_with_odds['draw_odds']
         picks_with_odds['edge']        = picks_with_odds['prob_model'] - picks_with_odds['prob_market']
         print(f"  Avg edge:                {picks_with_odds['edge'].mean():.1%}")
 
-        # ── ROI CALCULATION ────────────────────────────────────────────────
-        total_staked   = len(picks_with_odds)
-        total_returned = picks_with_odds[picks_with_odds['is_draw'] == 1]['draw_odds'].sum()
-        roi            = (total_returned - total_staked) / total_staked * 100
+        # ROI before and after tax
+        staked       = len(picks_with_odds)
+        returned_pre = picks_with_odds[picks_with_odds['is_draw'] == 1]['draw_odds'].sum()
+        roi_pre      = (returned_pre - staked) / staked * 100
 
-        print(f"\n💰 ROI CALCULATION (1 unit per bet):")
-        print(f"  Total staked:    {total_staked} units")
-        print(f"  Total returned:  {total_returned:.1f} units")
-        print(f"  Net profit/loss: {total_returned - total_staked:+.1f} units")
-        print(f"  ROI:             {roi:+.1f}%")
+        picks_with_odds['odds_after_tax'] = picks_with_odds['draw_odds'] * (1 - TAX)
+        returned_tax = picks_with_odds[picks_with_odds['is_draw'] == 1]['odds_after_tax'].sum()
+        roi_tax      = (returned_tax - staked) / staked * 100
 
-        if roi > 0:
-            print(f"  ✅ PROFITABLE!")
+        breakeven = 1 / (avg_odds * (1 - TAX))
+
+        print(f"\n💰 ROI CALCULATION:")
+        print(f"  Total staked:         {staked} units")
+        print(f"  ROI before tax:       {roi_pre:+.1f}%")
+        print(f"  ROI after 12% tax:    {roi_tax:+.1f}%")
+        print(f"  Breakeven accuracy:   {breakeven:.1%}")
+        print(f"  Your accuracy:        {accuracy:.1%}  ({accuracy - breakeven:+.1%} margin)")
+
+        if roi_tax > 0:
+            print(f"  ✅ PROFITABLE after tax!")
         else:
-            print(f"  ❌ Not profitable at these thresholds")
+            print(f"  ❌ Not profitable after tax")
 
-        # Update picks with edge for downstream use
+        # Per-league breakdown
+        print(f"\n📊 BY LEAGUE (after tax):")
+        for league in sorted(picks['league'].unique()):
+            b = picks[picks['league'] == league].copy()
+            b['odds_after_tax'] = b['draw_odds'] * (1 - TAX)
+            roi_b = (b[b['is_draw']==1]['odds_after_tax'].sum() - len(b)) / len(b) * 100
+            flag  = '✅' if roi_b > 5 else ('⚠️ ' if roi_b > 0 else '❌')
+            print(f"  {flag} {league:25s}: {len(b):3d} picks, "
+                  f"{b['is_draw'].mean():.1%} acc, ROI {roi_b:+.1f}%")
+
         picks = picks.merge(
             picks_with_odds[['home_team', 'away_team', 'date', 'edge']],
             on=['home_team', 'away_team', 'date'],
@@ -199,11 +207,11 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
             'accuracy': week_draws / len(week_picks)
         })
 
-    weekly_df         = pd.DataFrame(weekly_stats)
-    weeks_with_2plus  = (weekly_df['draws'] >= 2).sum()
-    weeks_with_3plus  = (weekly_df['draws'] >= 3).sum()
-    weeks_with_4plus  = (weekly_df['draws'] >= 4).sum()
-    total_weeks       = len(weekly_df)
+    weekly_df        = pd.DataFrame(weekly_stats)
+    weeks_with_2plus = (weekly_df['draws'] >= 2).sum()
+    weeks_with_3plus = (weekly_df['draws'] >= 3).sum()
+    weeks_with_4plus = (weekly_df['draws'] >= 4).sum()
+    total_weeks      = len(weekly_df)
 
     print(f"  Total weeks:         {total_weeks}")
     print(f"  Weeks with 2+ draws: {weeks_with_2plus}/{total_weeks} ({weeks_with_2plus/total_weeks:.1%}) ✅ Minimum")
@@ -215,7 +223,6 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
     for _, row in best_weeks.iterrows():
         print(f"  Week {row['week']}: {int(row['draws'])}/{int(row['picks'])} draws ({row['accuracy']:.0%})")
 
-    # Confidence distribution
     print(f"\n📊 CONFIDENCE DISTRIBUTION:")
     conf_bins   = [0, 40, 50, 60, 70, 80, 90, 100]
     conf_labels = ['<40', '40-50', '50-60', '60-70', '70-80', '80-90', '90-100']
@@ -224,10 +231,9 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
     for bin_label in conf_labels:
         bin_picks = picks[picks['conf_bin'] == bin_label]
         if len(bin_picks) > 0:
-            bin_accuracy = bin_picks['is_draw'].mean()
-            print(f"  Confidence {bin_label}: {len(bin_picks):3d} picks, {bin_accuracy:.1%} accuracy")
+            print(f"  Confidence {bin_label}: {len(bin_picks):3d} picks, "
+                  f"{bin_picks['is_draw'].mean():.1%} accuracy")
 
-    # Top 10 picks
     print(f"\n⭐ TOP 10 BEST PICKS (by confidence):")
     top_10 = picks.nlargest(min(10, len(picks)), 'confidence')
     for _, row in top_10.iterrows():
@@ -238,7 +244,6 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
               f"Conf: {row['confidence']:.0f} | Prob: {row['prob_model']:.1%} | "
               f"Edge: {edge_str} | Odds: {odds_str} | {result}")
 
-    # Save
     results_dir = Path('results')
     results_dir.mkdir(exist_ok=True)
     ts          = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -263,11 +268,12 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
 
 
 def train_and_evaluate(args):
-    """Main training function"""
+    """Main training function — trains on ALL leagues"""
 
     print("\n" + "="*70)
     print("🔥 DRAW PREDICTION MODEL v2")
-    print("  28 features | 7 seasons | Fixed confidence formula")
+    print("  ALL 10 leagues | 28 features | 7 seasons")
+    print("  Note: league filtering happens at prediction time, not here")
     print("="*70)
 
     features_path = Path(args.input)
@@ -281,7 +287,7 @@ def train_and_evaluate(args):
 
     print(f"✓ Loaded {len(df):,} matches")
     print(f"  Date range: {df['date'].min().date()} → {df['date'].max().date()}")
-    print(f"  Leagues:    {df['league'].nunique()}")
+    print(f"  Leagues:    {df['league'].nunique()} — {', '.join(sorted(df['league'].unique()))}")
     print(f"  Draw rate:  {df['is_draw'].mean():.1%}")
 
     print("\n🔀 Splitting data...")
@@ -365,7 +371,7 @@ def train_and_evaluate(args):
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
-        description='Train Draw Prediction Model v2',
+        description='Train Draw Prediction Model — all leagues',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument('--input',          type=str,   default='data/processed/features_real.csv')
