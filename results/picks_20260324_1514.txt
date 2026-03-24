@@ -1,0 +1,8 @@
+=================================================================
+  DRAW PREDICTIONS  [TEST MODE - recent past fixtures]
+  Generated: 24 March 2026, 15:14
+=================================================================
+
+  No picks passed the filters today.
+  Try lowering MIN_CONFIDENCE or MIN_PROB in the config.
+=================================================================
