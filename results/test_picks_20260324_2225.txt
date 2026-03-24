@@ -1,0 +1,45 @@
+DRAW PREDICTIONS
+Generated: Tuesday, 24 March 2026 at 22:25
+MODE: TEST (past fixtures)
+==================================================
+
+#1  Levante vs Oviedo
+    Date:        Sat 21 Mar
+    League:      La Liga
+    Confidence:  100/100
+    Probability: 53%
+    Odds:        3.28
+    Edge:        +22.7%
+
+#2  Osasuna vs Girona
+    Date:        Sat 21 Mar
+    League:      La Liga
+    Confidence:  99/100
+    Probability: 51%
+    Odds:        3.35
+    Edge:        +21.6%
+
+#3  Heracles vs Excelsior
+    Date:        Fri 20 Mar
+    League:      Eredivisie
+    Confidence:  98/100
+    Probability: 52%
+    Odds:        3.25
+    Edge:        +21.1%
+
+#4  Standard vs Westerlo
+    Date:        Sun 22 Mar
+    League:      Pro League
+    Confidence:  98/100
+    Probability: 55%
+    Odds:        3.25
+    Edge:        +24.2%
+
+#5  Paris FC vs Le Havre
+    Date:        Sun 22 Mar
+    League:      Ligue 1
+    Confidence:  98/100
+    Probability: 51%
+    Odds:        3.19
+    Edge:        +19.7%
+
