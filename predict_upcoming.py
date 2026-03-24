@@ -6,25 +6,26 @@ Run this before every matchday to get draw predictions.
 Usage:
     python predict_upcoming.py                        # Normal use
     python predict_upcoming.py --test                 # Test mode (recent past fixtures)
-    python predict_upcoming.py --min_conf 60          # Lower confidence threshold
+    python predict_upcoming.py --min_conf 50          # Lower confidence threshold
     python predict_upcoming.py --no_cache             # Force re-download fixtures
+    python predict_upcoming.py --model draw_predictor_aggressive  # Use old model
 """
 
 import pandas as pd
 import numpy as np
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime
 import argparse
 import sys
 
 # ====================== CONFIG ======================
-MODEL_NAME       = 'draw_predictor_v2'   # Change to 'draw_predictor_aggressive' to use old model
-HISTORICAL_DATA  = 'data/raw/all_matches_real.csv'
-MIN_CONFIDENCE   = 80     # Minimum confidence score (0-100)
-MIN_PROBABILITY  = 0.29   # Minimum model draw probability
-MIN_ODDS         = 3.0    # Minimum draw odds
-MAX_ODDS         = 4.5    # Maximum draw odds
-TOP_N_PICKS      = 5      # Max picks to show
+MODEL_NAME      = 'draw_predictor_v2'
+HISTORICAL_DATA = 'data/raw/all_matches_real.csv'
+MIN_CONFIDENCE  = 60    # Matches training validation threshold
+MIN_PROBABILITY = 0.29  # Minimum model draw probability
+MIN_ODDS        = 3.0   # Minimum draw odds
+MAX_ODDS        = 4.5   # Maximum draw odds
+TOP_N_PICKS     = 5     # Max picks to show
 # ====================================================
 
 # Translate fixture league names → historical data league names
@@ -64,30 +65,23 @@ def load_dependencies():
 
 def recalculate_elo_from_history(historical_df):
     """
-    Recalculate ELO ratings by replaying all historical matches in order.
-    This ensures ELO reflects the most recent results, not a stale saved file.
-
-    We DON'T load from file here — we compute fresh from scratch.
-    The saved elo_ratings.json is only used as a sanity check.
+    Recalculate ELO by replaying all historical matches in order.
+    Always computed fresh — never loaded from stale file.
     """
     from collections import defaultdict
 
     elo = defaultdict(lambda: 1500)
     k   = 32
 
-    historical_sorted = historical_df.sort_values('date')
-
-    for _, match in historical_sorted.iterrows():
+    for _, match in historical_df.sort_values('date').iterrows():
         home = match['home_team']
         away = match['away_team']
 
-        home_elo = elo[home]
-        away_elo = elo[away]
-
+        home_elo      = elo[home]
+        away_elo      = elo[away]
         expected_home = 1 / (1 + 10 ** ((away_elo - home_elo) / 400))
         expected_away = 1 - expected_home
 
-        # Derive result from goals
         if match['home_goals'] > match['away_goals']:
             actual_home, actual_away = 1.0, 0.0
         elif match['home_goals'] == match['away_goals']:
@@ -98,7 +92,7 @@ def recalculate_elo_from_history(historical_df):
         elo[home] += k * (actual_home - expected_home)
         elo[away] += k * (actual_away - expected_away)
 
-    print(f"✅ ELO recalculated through {historical_sorted['date'].max().date()}")
+    print(f"✅ ELO recalculated through {historical_df['date'].max().date()}")
     top = sorted(elo.items(), key=lambda x: x[1], reverse=True)[:5]
     print(f"   Top 5: " + ", ".join(f"{t} ({r:.0f})" for t, r in top))
 
@@ -107,21 +101,15 @@ def recalculate_elo_from_history(historical_df):
 
 def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
     """
-    Calculate all 29 features for upcoming matches.
-    Uses historical data as context and pre-calculated ELO ratings.
-
-    Features match exactly what the v2 model was trained on:
-    25 original + home_rest_days + away_rest_days + season_progress + odds_implied_draw_prob
+    Calculate all 28 features for upcoming matches.
+    Matches exactly what draw_predictor_v2 was trained on.
     """
     from create_features_real import FeatureEngineer
 
     print(f"\n⚙️  Calculating features for {len(upcoming_df)} fixtures...")
 
-    # Initialize FeatureEngineer with historical data
-    # load_elo=False because we already have fresh ELO from recalculate_elo_from_history()
+    # load_elo=False because we inject fresh ELO from recalculate_elo_from_history()
     engineer = FeatureEngineer(historical_df, n_matches=5, elo_k=32, load_elo=False)
-
-    # Inject the freshly calculated ELO ratings
     for team, rating in elo_ratings.items():
         engineer.elo_ratings[team] = rating
 
@@ -135,10 +123,8 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
         date       = pd.Timestamp(match['date'])
         draw_odds  = match.get('draw_odds', np.nan)
 
-        # Translate league name to match historical data
         league_hist = LEAGUE_NAME_MAP.get(league_fix, league_fix)
 
-        # Verify teams exist in history
         if len(historical_df[(historical_df['home_team'] == home_team) |
                               (historical_df['away_team'] == home_team)]) == 0:
             skipped.append(f"{home_team} (no history)")
@@ -154,11 +140,11 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
         h2h          = engineer.calculate_h2h_optimized(home_team, away_team, date)
         league_stats = engineer.calculate_league_stats_optimized(league_hist, date)
 
-        combined_draw_rate  = (home_form['draw_rate'] + away_form['draw_rate']) / 2
-        goal_diff           = abs(home_form['avg_goals_scored'] - away_form['avg_goals_scored'])
-        goal_balance        = 1 - min(goal_diff / 2.0, 1.0)
-        defensive_strength  = 1 - ((home_form['avg_goals_conceded'] + away_form['avg_goals_conceded']) / 4.0)
-        defensive_strength  = max(0, min(defensive_strength, 1))
+        combined_draw_rate = (home_form['draw_rate'] + away_form['draw_rate']) / 2
+        goal_diff          = abs(home_form['avg_goals_scored'] - away_form['avg_goals_scored'])
+        goal_balance       = 1 - min(goal_diff / 2.0, 1.0)
+        def_strength       = 1 - ((home_form['avg_goals_conceded'] + away_form['avg_goals_conceded']) / 4.0)
+        def_strength       = max(0, min(def_strength, 1))
 
         home_elo = engineer.elo_ratings[home_team]
         away_elo = engineer.elo_ratings[away_team]
@@ -168,18 +154,13 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
         day_of_week = date.weekday()
         is_weekend  = 1 if day_of_week >= 5 else 0
 
-        # ── NEW feature #1 & #2: Rest days ──────────────────────────────────
-        home_rest_days = engineer.calculate_rest_days(home_team, date)
-        away_rest_days = engineer.calculate_rest_days(away_team, date)
-
-        # ── NEW feature #3: Season progress ─────────────────────────────────
+        # ── New features (3 — odds_implied removed from model) ───────────────
+        home_rest_days  = engineer.calculate_rest_days(home_team, date)
+        away_rest_days  = engineer.calculate_rest_days(away_team, date)
         season_progress = engineer.calculate_season_progress(league_hist, date)
 
-        # ── NEW feature #4: Odds-implied probability ─────────────────────────
-        odds_implied_draw_prob = engineer.calculate_odds_implied_prob(draw_odds)
-
         features = {
-            # Match info (display only)
+            # Display only
             'date':      date,
             'home_team': home_team,
             'away_team': away_team,
@@ -203,7 +184,7 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
             # Combined (3)
             'combined_draw_rate':      combined_draw_rate,
             'goal_difference_balance': goal_balance,
-            'defensive_strength':      defensive_strength,
+            'defensive_strength':      def_strength,
 
             # H2H (4)
             'h2h_matches':      h2h['h2h_matches'],
@@ -225,11 +206,10 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
             'day_of_week': day_of_week,
             'is_weekend':  is_weekend,
 
-            # NEW (4) — must match v2 training features exactly
-            'home_rest_days':         home_rest_days,
-            'away_rest_days':         away_rest_days,
-            'season_progress':        season_progress,
-            'odds_implied_draw_prob': odds_implied_draw_prob,
+            # New (3) — odds_implied is NOT a model feature, used only in confidence
+            'home_rest_days':  home_rest_days,
+            'away_rest_days':  away_rest_days,
+            'season_progress': season_progress,
         }
 
         all_features.append(features)
@@ -249,27 +229,32 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
 
 def calculate_confidence(row):
     """
-    Confidence score: model probability + betting edge + ELO closeness.
-    If odds are missing, the edge component is skipped automatically —
-    confidence threshold is adjusted downstream to compensate.
+    Confidence score — must match calculate_confidence_score in train_real_model.py exactly.
+
+    Components:
+      - Model probability: 0-50 pts  (0.25→0, 0.50→50, linear)
+      - Edge vs market:    0-30 pts  (only when odds available)
+      - ELO closeness:     0-20 pts  (evenly matched = more draws)
     """
     score = 0
 
-    # 1. Model probability (0-70 points)
-    score += row['prob_draw'] * 175
+    prob = row['prob_draw']
 
-    # 2. Edge vs market (0-20 points) — only if odds available
+    # 1. Model probability (0-50 points)
+    score += min(max((prob - 0.25) / 0.25 * 50, 0), 50)
+
+    # 2. Edge vs market (0-30 points)
     has_odds = pd.notna(row.get('draw_odds')) and row.get('draw_odds', 0) > 0
     if has_odds:
-        edge = row['prob_draw'] - (1 / row['draw_odds'])
-        if edge > 0.12:   score += 20
-        elif edge > 0.08: score += 16
-        elif edge > 0.04: score += 12
+        edge = prob - (1 / row['draw_odds'])
+        if edge > 0.12:   score += 30
+        elif edge > 0.08: score += 22
+        elif edge > 0.04: score += 14
         elif edge > 0.01: score += 7
 
-    # 3. ELO closeness (0-10 points)
+    # 3. ELO closeness (0-20 points)
     elo_diff = abs(row.get('elo_difference', 100))
-    score += 10 * np.exp(-0.005 * elo_diff)
+    score += 20 * np.exp(-0.005 * elo_diff)
 
     return min(score, 100)
 
@@ -294,8 +279,7 @@ def run_predictions(features_df, predictor):
 def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
     """
     Apply quality filters with automatic fallback.
-    If fewer than 3 picks pass, confidence threshold is lowered by 5
-    up to 3 times before giving up.
+    If fewer than 3 picks pass confidence, threshold drops by 5 up to 3 times.
     """
     picks  = df.copy()
     before = len(picks)
@@ -303,21 +287,21 @@ def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
     picks = picks[picks['prob_draw'] >= min_prob]
     print(f"   After prob filter     (≥{min_prob:.0%}):  {len(picks):3d}  (removed {before - len(picks)})")
 
-    # Adjust confidence threshold if no odds available for most matches
-    no_odds_pct = picks['draw_odds'].isna().mean() if len(picks) > 0 else 0
+    # Auto-adjust confidence if most fixtures lack odds
+    no_odds_pct   = picks['draw_odds'].isna().mean() if len(picks) > 0 else 0
     effective_conf = min_conf
     if no_odds_pct > 0.5:
         effective_conf = min_conf - 15
-        print(f"   ⚠️  Most fixtures lack odds — adjusting confidence threshold: {min_conf} → {effective_conf}")
+        print(f"   ⚠️  Most fixtures lack odds — adjusting threshold: {min_conf} → {effective_conf}")
 
-    # Try filtering, fall back up to 3 times if too few picks
+    # Fallback: lower threshold up to 3 times if too few picks
     for attempt in range(3):
         threshold  = effective_conf - (attempt * 5)
         candidates = picks[picks['confidence'] >= threshold]
 
         if len(candidates) >= 3 or attempt == 2:
             if attempt > 0:
-                print(f"   ℹ️  Fallback: confidence lowered to {threshold:.0f} to find enough picks")
+                print(f"   ℹ️  Fallback: confidence lowered to {threshold:.0f}")
             before = len(picks)
             picks  = candidates
             print(f"   After confidence filter (≥{threshold:.0f}):  {len(picks):3d}  (removed {before - len(picks)})")
@@ -346,7 +330,7 @@ def print_picks(picks, top_n, test_mode=False):
 
     if len(picks) == 0:
         print("\n  No picks passed the filters today.")
-        print(f"\n  Try: python predict_upcoming.py --test --min_conf 50 --min_prob 0.27")
+        print(f"\n  Try: python predict_upcoming.py --test --min_conf 40 --min_prob 0.27")
         return
 
     for rank, (_, row) in enumerate(picks.head(top_n).iterrows(), 1):
@@ -361,7 +345,7 @@ def print_picks(picks, top_n, test_mode=False):
 
     print("\n" + "="*65)
     if len(picks) > top_n:
-        print(f"  ({len(picks) - top_n} more picks available below threshold)")
+        print(f"  ({len(picks) - top_n} more picks below top {top_n})")
 
 
 def save_picks(picks, top_n, test_mode=False):
@@ -411,7 +395,7 @@ def main():
     parser.add_argument('--max_odds', type=float, default=MAX_ODDS)
     parser.add_argument('--top_n',    type=int,   default=TOP_N_PICKS)
     parser.add_argument('--no_cache', action='store_true',   help='Force re-download fixtures')
-    parser.add_argument('--model',    type=str,   default=MODEL_NAME, help='Model name to load')
+    parser.add_argument('--model',    type=str,   default=MODEL_NAME)
     args = parser.parse_args()
 
     model_name = args.model
@@ -440,7 +424,7 @@ def main():
     except FileNotFoundError:
         print(f"\n❌ Model '{model_name}' not found!")
         print(f"   Run: python train_real_model.py --model_name {model_name}")
-        print(f"\n   Or use the old model:")
+        print(f"\n   Or use old model:")
         print(f"   python predict_upcoming.py --model draw_predictor_aggressive")
         sys.exit(1)
 
@@ -478,16 +462,16 @@ def main():
     print(f"✅ Loaded {len(historical_df):,} historical matches")
     print(f"   Range: {historical_df['date'].min().date()} → {historical_df['date'].max().date()}")
 
-    # ── STEP 4: Recalculate ELO fresh from history ──────────────────────────
+    # ── STEP 4: Recalculate ELO ─────────────────────────────────────────────
     print(f"\n{'─'*65}")
     print(f"STEP 4: Recalculating ELO ratings")
     print(f"{'─'*65}")
-    print(f"   Replaying all {len(historical_df):,} matches to get current ratings...")
+    print(f"   Replaying {len(historical_df):,} matches...")
     elo_ratings = recalculate_elo_from_history(historical_df)
 
     # ── STEP 5: Calculate features ──────────────────────────────────────────
     print(f"\n{'─'*65}")
-    print(f"STEP 5: Calculating features (29 features)")
+    print(f"STEP 5: Calculating features (28 features)")
     print(f"{'─'*65}")
     features_df = calculate_features_for_upcoming(fixtures, historical_df, elo_ratings)
     if features_df is None:
@@ -519,7 +503,7 @@ def main():
         save_picks(picks, args.top_n, test_mode=args.test)
 
     if args.test:
-        print(f"\nℹ️  TEST MODE is ON — remove --test for real upcoming fixtures")
+        print(f"\nℹ️  TEST MODE — remove --test for real upcoming fixtures")
 
     print("\n✅ Done!")
     input("\nPress ENTER to exit...")
