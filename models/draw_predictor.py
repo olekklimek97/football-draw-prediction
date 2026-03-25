@@ -1,6 +1,7 @@
 """
 Draw Predictor - ML Model
-v2: whitelist updated for 29 features
+v2: 28 model features (odds_implied_draw_prob deliberately excluded —
+    it lives in the confidence score, not the model, to avoid market bias)
 """
 import pandas as pd
 import numpy as np
@@ -15,9 +16,20 @@ from sklearn.metrics import (
 import joblib
 from pathlib import Path
 from datetime import datetime
+import shutil
 
 
 class DrawPredictor:
+    """
+    Gradient Boosting model for predicting football draws.
+
+    Uses 28 features. Feature engineering (create_features_real.py) produces
+    29 columns including odds_implied_draw_prob, but that feature is kept
+    OUT of the model on purpose — feeding bookmaker odds into the model
+    made it lazy (40%+ feature importance) and reduced accuracy.
+    odds_implied_draw_prob is used only in the confidence score at
+    prediction time.
+    """
 
     ALLOWED_FEATURES = [
         # Home team (5)
@@ -52,7 +64,7 @@ class DrawPredictor:
         'month',
         'day_of_week',
         'is_weekend',
-        # ── NEW (4) ──────────────────────────────
+        # Rest & season (3) — odds_implied_draw_prob deliberately excluded
         'home_rest_days',
         'away_rest_days',
         'season_progress',
@@ -243,6 +255,16 @@ class DrawPredictor:
         return proba
 
     def save_model(self, name='draw_predictor'):
+        """
+        Save model with timestamped backup.
+
+        Creates:
+          - {name}_model.pkl         (active model — always overwritten)
+          - {name}_features.pkl      (active feature list)
+          - {name}_meta.json         (metadata)
+          - backups/{name}_model_{timestamp}.pkl   (safety copy)
+          - backups/{name}_features_{timestamp}.pkl
+        """
         if self.model is None:
             raise ValueError("No model to save!")
 
@@ -250,6 +272,20 @@ class DrawPredictor:
         features_path = self.model_dir / f'{name}_features.pkl'
         meta_path     = self.model_dir / f'{name}_meta.json'
 
+        # ── Backup existing model before overwriting ────────────────────
+        backup_dir = self.model_dir / 'backups'
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+
+        if model_path.exists():
+            backup_model = backup_dir / f'{name}_model_{ts}.pkl'
+            backup_feat  = backup_dir / f'{name}_features_{ts}.pkl'
+            shutil.copy2(model_path, backup_model)
+            if features_path.exists():
+                shutil.copy2(features_path, backup_feat)
+            print(f"\n📦 Previous model backed up → backups/{name}_*_{ts}.pkl")
+
+        # ── Save active model ───────────────────────────────────────────
         joblib.dump(self.model, model_path)
         joblib.dump(self.feature_columns, features_path)
 
@@ -260,13 +296,12 @@ class DrawPredictor:
             'features':      self.feature_columns,
             'model_type':    'GradientBoosting',
             'version':       'v2',
-            'new_features':  ['home_rest_days', 'away_rest_days',
-                              'season_progress', 'odds_implied_draw_prob']
+            'note':          'odds_implied_draw_prob excluded from model; used in confidence score only',
         }
         with open(meta_path, 'w') as f:
             json.dump(metadata, f, indent=2)
 
-        print(f"\n✓ Model saved to {model_path}")
+        print(f"✓ Model saved to {model_path}")
         print(f"✓ Features saved to {features_path}")
         print(f"✓ Metadata saved to {meta_path}")
 

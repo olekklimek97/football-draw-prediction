@@ -113,8 +113,8 @@ def recalculate_elo_from_history(historical_df):
 
 def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
     """
-    Calculate all 28 features for upcoming matches.
-    Matches exactly what draw_predictor_v3 was trained on.
+    Calculate all 28 model features for upcoming matches.
+    Matches exactly what DrawPredictor.ALLOWED_FEATURES expects.
     """
     from create_features_real import FeatureEngineer
 
@@ -146,7 +146,7 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
             skipped.append(f"{away_team} (no history)")
             continue
 
-        # ── 28 features ─────────────────────────────────────────────────────
+        # ── 28 model features ───────────────────────────────────────────────
         home_form    = engineer.calculate_team_form_optimized(home_team, date)
         away_form    = engineer.calculate_team_form_optimized(away_team, date)
         h2h          = engineer.calculate_h2h_optimized(home_team, away_team, date)
@@ -216,7 +216,7 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
             'day_of_week': day_of_week,
             'is_weekend':  is_weekend,
 
-            # New (3)
+            # Rest & season (3)
             'home_rest_days':  home_rest_days,
             'away_rest_days':  away_rest_days,
             'season_progress': season_progress,
@@ -239,21 +239,25 @@ def calculate_features_for_upcoming(upcoming_df, historical_df, elo_ratings):
 
 def calculate_confidence(row):
     """
-    Confidence score — must match calculate_confidence_score in train_real_model.py exactly.
+    Confidence score — matches calculate_confidence_score in train_real_model.py exactly.
+
+    Components:
+      - Model probability: 0-50 pts  (0.25→0, 0.50→50, linear)
+      - Edge vs market:    0-30 pts  (smooth ramp, no discontinuities)
+      - ELO closeness:     0-20 pts  (evenly matched teams draw more)
     """
     score = 0
     prob  = row['prob_draw']
 
-    # 1. Model probability (0-50 points)
+    # 1. Model probability (0-50 points) — linear ramp
     score += min(max((prob - 0.25) / 0.25 * 50, 0), 50)
 
-    # 2. Edge vs market (0-30 points)
+    # 2. Edge vs market (0-30 points) — smooth ramp
+    #    0 at edge ≤ 0, ramps linearly to 30 at edge = 0.12, capped at 30
     if pd.notna(row.get('draw_odds')) and row.get('draw_odds', 0) > 0:
         edge = prob - (1 / row['draw_odds'])
-        if edge > 0.12:   score += 30
-        elif edge > 0.08: score += 22
-        elif edge > 0.04: score += 14
-        elif edge > 0.01: score += 7
+        if edge > 0:
+            score += min(edge / 0.12, 1.0) * 30
 
     # 3. ELO closeness (0-20 points)
     elo_diff = abs(row.get('elo_difference', 100))
@@ -291,7 +295,7 @@ def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
     no_odds_pct    = picks['draw_odds'].isna().mean() if len(picks) > 0 else 0
     effective_conf = min_conf - 15 if no_odds_pct > 0.5 else min_conf
     if no_odds_pct > 0.5:
-        print(f"   ⚠️  Most fixtures lack odds — adjusting threshold: {min_conf} → {effective_conf}")
+        print(f"   ⚠️  Most fixtures lack odds — adjusting threshold: {int(min_conf)} → {int(effective_conf)}")
 
     # Fallback: lower threshold up to 3 times
     for attempt in range(3):
@@ -300,10 +304,10 @@ def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
 
         if len(candidates) >= 3 or attempt == 2:
             if attempt > 0:
-                print(f"   ℹ️  Fallback: confidence lowered to {threshold:.0f}")
+                print(f"   ℹ️  Fallback: confidence lowered to {int(threshold)}")
             before = len(picks)
             picks  = candidates
-            print(f"   After confidence filter (≥{threshold:.0f}):  {len(picks):3d}  (removed {before - len(picks)})")
+            print(f"   After confidence filter (≥{int(threshold)}):  {len(picks):3d}  (removed {before - len(picks)})")
             break
 
     if picks['draw_odds'].notna().any():
@@ -387,7 +391,7 @@ def save_picks(picks, top_n, test_mode=False):
 def main():
     parser = argparse.ArgumentParser(description='Draw Prediction Runner v3')
     parser.add_argument('--test',     action='store_true',   help='Use recent past fixtures for testing')
-    parser.add_argument('--min_conf', type=float, default=MIN_CONFIDENCE)
+    parser.add_argument('--min_conf', type=int,   default=MIN_CONFIDENCE)
     parser.add_argument('--min_prob', type=float, default=MIN_PROBABILITY)
     parser.add_argument('--min_odds', type=float, default=MIN_ODDS)
     parser.add_argument('--max_odds', type=float, default=MAX_ODDS)
@@ -404,7 +408,7 @@ def main():
     print(f"\n⚙️  Settings:")
     print(f"   Model:           {model_name}")
     print(f"   Active leagues:  {len(ACTIVE_LEAGUES)} (England/Belgium/Greece excluded)")
-    print(f"   Min confidence:  {args.min_conf:.0f}/100")
+    print(f"   Min confidence:  {args.min_conf}/100")
     print(f"   Min probability: {args.min_prob:.0%}")
     print(f"   Odds range:      {args.min_odds:.1f} – {args.max_odds:.1f}")
     print(f"   Top picks:       {args.top_n}")
@@ -478,7 +482,7 @@ def main():
 
     # ── STEP 5: Calculate features ──────────────────────────────────────────
     print(f"\n{'─'*65}")
-    print(f"STEP 5: Calculating features (28 features)")
+    print(f"STEP 5: Calculating features (28 model features)")
     print(f"{'─'*65}")
     features_df = calculate_features_for_upcoming(fixtures, historical_df, elo_ratings)
     if features_df is None:

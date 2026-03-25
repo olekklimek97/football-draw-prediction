@@ -1,7 +1,7 @@
 """
 Train Model for Draw Predictions - v2
 - Trains on ALL 10 leagues (league filtering happens at prediction time)
-- 28 features | 7 seasons | Fixed confidence formula | ROI calculation
+- 28 model features | 7 seasons | Smooth confidence formula | ROI calculation
 """
 import pandas as pd
 import numpy as np
@@ -29,29 +29,27 @@ def split_train_val_test(df):
 
 def calculate_confidence_score(row):
     """
-    Confidence score with proper spread across 0-100 range.
+    Confidence score with smooth ramp across 0-100 range.
 
     Components:
       - Model probability: 0-50 pts  (0.25→0, 0.50→50, linear)
-      - Edge vs market:    0-30 pts  (only when odds available)
+      - Edge vs market:    0-30 pts  (smooth ramp, no discontinuities)
       - ELO closeness:     0-20 pts  (evenly matched teams draw more)
     """
     score = 0
     prob  = row['prob_model']
 
-    # 1. Model probability (0-50 points)
+    # 1. Model probability (0-50 points) — linear ramp
     score += min(max((prob - 0.25) / 0.25 * 50, 0), 50)
 
-    # 2. Edge vs market (0-30 points)
-    if 'draw_odds' in row and pd.notna(row['draw_odds']):
-        odds        = row['draw_odds']
-        prob_market = 1 / odds
+    # 2. Edge vs market (0-30 points) — smooth ramp instead of step function
+    #    0 at edge ≤ 0, ramps linearly to 30 at edge = 0.12, capped at 30
+    if 'draw_odds' in row and pd.notna(row['draw_odds']) and row['draw_odds'] > 0:
+        prob_market = 1 / row['draw_odds']
         edge        = prob - prob_market
 
-        if edge > 0.12:   score += 30
-        elif edge > 0.08: score += 22
-        elif edge > 0.04: score += 14
-        elif edge > 0.01: score += 7
+        if edge > 0:
+            score += min(edge / 0.12, 1.0) * 30
 
     # 3. ELO closeness (0-20 points)
     elo_diff = abs(row.get('elo_difference', 100))
@@ -63,35 +61,62 @@ def calculate_confidence_score(row):
 def select_top_picks_weekly(df, min_prob=0.29, min_confidence=60,
                             min_odds=3.0, max_odds=4.5,
                             target_picks=5):
-    """Select top 3-5 picks per week"""
+    """
+    Select top 3-5 picks per week.
+    Returns (picks_df, diagnostics_dict) so the caller knows
+    why an empty result occurred.
+    """
     df         = df.copy()
     df['week'] = df['date'].dt.to_period('W')
 
-    all_picks = []
+    all_picks   = []
+    diagnostics = {
+        'total_weeks':       0,
+        'weeks_no_prob':     0,
+        'weeks_no_conf':     0,
+        'weeks_no_odds':     0,
+        'weeks_too_few':     0,
+        'weeks_with_picks':  0,
+    }
 
     for week, week_df in df.groupby('week'):
-        filtered = week_df[
-            (week_df['prob_model'] >= min_prob) &
-            (week_df['confidence'] >= min_confidence)
-        ].copy()
+        diagnostics['total_weeks'] += 1
+
+        after_prob = week_df[week_df['prob_model'] >= min_prob]
+        if len(after_prob) == 0:
+            diagnostics['weeks_no_prob'] += 1
+            continue
+
+        after_conf = after_prob[after_prob['confidence'] >= min_confidence]
+        if len(after_conf) == 0:
+            diagnostics['weeks_no_conf'] += 1
+            continue
+
+        filtered = after_conf.copy()
 
         if 'draw_odds' in filtered.columns:
-            filtered = filtered[
+            after_odds = filtered[
                 (filtered['draw_odds'] >= min_odds) &
                 (filtered['draw_odds'] <= max_odds)
             ]
+            if len(after_odds) == 0:
+                diagnostics['weeks_no_odds'] += 1
+                continue
+            filtered = after_odds
 
         if len(filtered) < 3:
+            diagnostics['weeks_too_few'] += 1
             continue
 
+        diagnostics['weeks_with_picks'] += 1
         top_week            = filtered.nlargest(min(target_picks, len(filtered)), 'confidence').copy()
         top_week['week_id'] = str(week)
         all_picks.append(top_week)
 
     if not all_picks:
-        return pd.DataFrame()
+        return pd.DataFrame(), diagnostics
 
-    return pd.concat(all_picks, ignore_index=True)
+    return pd.concat(all_picks, ignore_index=True), diagnostics
 
 
 def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
@@ -105,7 +130,7 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
 
     print(f"\n⚙️  Filters:")
     print(f"  Minimum probability: {min_prob:.0%}")
-    print(f"  Minimum confidence:  {min_confidence}/100")
+    print(f"  Minimum confidence:  {int(min_confidence)}/100")
     print(f"  Odds sweet spot:     3.0 – 4.5")
     print(f"  Target picks/week:   3-5")
 
@@ -122,7 +147,7 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
     print(f"  Confidence range:   {test_df['confidence'].min():.1f} – {test_df['confidence'].max():.1f}")
     print(f"  Avg confidence:     {test_df['confidence'].mean():.1f}")
 
-    picks = select_top_picks_weekly(
+    picks, diagnostics = select_top_picks_weekly(
         test_df,
         min_prob=min_prob,
         min_confidence=min_confidence,
@@ -131,7 +156,24 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
 
     if len(picks) == 0:
         print("\n❌ No picks passed filters!")
+        print(f"\n  📋 Diagnostics ({diagnostics['total_weeks']} weeks scanned):")
+        print(f"    Weeks eliminated by probability filter:  {diagnostics['weeks_no_prob']}")
+        print(f"    Weeks eliminated by confidence filter:   {diagnostics['weeks_no_conf']}")
+        print(f"    Weeks eliminated by odds filter:         {diagnostics['weeks_no_odds']}")
+        print(f"    Weeks with <3 picks after all filters:   {diagnostics['weeks_too_few']}")
+        print(f"\n  💡 Try lowering --min_prob or --min_confidence")
         return None
+
+    print(f"\n  📋 Week diagnostics ({diagnostics['total_weeks']} weeks scanned):")
+    print(f"    Weeks with picks: {diagnostics['weeks_with_picks']}")
+    if diagnostics['weeks_no_prob'] > 0:
+        print(f"    Dropped (prob):   {diagnostics['weeks_no_prob']}")
+    if diagnostics['weeks_no_conf'] > 0:
+        print(f"    Dropped (conf):   {diagnostics['weeks_no_conf']}")
+    if diagnostics['weeks_no_odds'] > 0:
+        print(f"    Dropped (odds):   {diagnostics['weeks_no_odds']}")
+    if diagnostics['weeks_too_few'] > 0:
+        print(f"    Dropped (<3):     {diagnostics['weeks_too_few']}")
 
     total_picks = len(picks)
     total_draws = picks['is_draw'].sum()
@@ -145,13 +187,17 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
     print(f"  Avg confidence:          {picks['confidence'].mean():.1f}/100")
     print(f"  Avg probability:         {picks['prob_model'].mean():.1%}")
 
-    if 'draw_odds' in picks.columns and picks['draw_odds'].notna().any():
-        picks_with_odds = picks[picks['draw_odds'].notna()].copy()
+    # ── Compute edge directly on picks (no fragile merge) ────────────────
+    odds_mask = picks['draw_odds'].notna() & (picks['draw_odds'] > 0)
+    picks['edge'] = np.nan
+    picks.loc[odds_mask, 'edge'] = (
+        picks.loc[odds_mask, 'prob_model'] - (1 / picks.loc[odds_mask, 'draw_odds'])
+    )
+
+    if odds_mask.any():
+        picks_with_odds = picks[odds_mask].copy()
         avg_odds        = picks_with_odds['draw_odds'].mean()
         print(f"  Avg odds:                {avg_odds:.2f}")
-
-        picks_with_odds['prob_market'] = 1 / picks_with_odds['draw_odds']
-        picks_with_odds['edge']        = picks_with_odds['prob_model'] - picks_with_odds['prob_market']
         print(f"  Avg edge:                {picks_with_odds['edge'].mean():.1%}")
 
         # ROI before and after tax
@@ -181,17 +227,14 @@ def validate_weekly(predictor, test_df, min_prob=0.29, min_confidence=60):
         print(f"\n📊 BY LEAGUE (after tax):")
         for league in sorted(picks['league'].unique()):
             b = picks[picks['league'] == league].copy()
-            b['odds_after_tax'] = b['draw_odds'] * (1 - TAX)
-            roi_b = (b[b['is_draw']==1]['odds_after_tax'].sum() - len(b)) / len(b) * 100
+            b_odds = b[b['draw_odds'].notna() & (b['draw_odds'] > 0)]
+            if len(b_odds) == 0:
+                continue
+            b_odds['odds_after_tax'] = b_odds['draw_odds'] * (1 - TAX)
+            roi_b = (b_odds[b_odds['is_draw']==1]['odds_after_tax'].sum() - len(b_odds)) / len(b_odds) * 100
             flag  = '✅' if roi_b > 5 else ('⚠️ ' if roi_b > 0 else '❌')
-            print(f"  {flag} {league:25s}: {len(b):3d} picks, "
-                  f"{b['is_draw'].mean():.1%} acc, ROI {roi_b:+.1f}%")
-
-        picks = picks.merge(
-            picks_with_odds[['home_team', 'away_team', 'date', 'edge']],
-            on=['home_team', 'away_team', 'date'],
-            how='left'
-        )
+            print(f"  {flag} {league:25s}: {len(b_odds):3d} picks, "
+                  f"{b_odds['is_draw'].mean():.1%} acc, ROI {roi_b:+.1f}%")
 
     # Weekly breakdown
     print(f"\n📈 WEEKLY BREAKDOWN:")
@@ -272,7 +315,7 @@ def train_and_evaluate(args):
 
     print("\n" + "="*70)
     print("🔥 DRAW PREDICTION MODEL v2")
-    print("  ALL 10 leagues | 28 features | 7 seasons")
+    print("  ALL 10 leagues | 28 model features | 7 seasons")
     print("  Note: league filtering happens at prediction time, not here")
     print("="*70)
 
@@ -377,7 +420,7 @@ def parse_arguments():
     parser.add_argument('--input',          type=str,   default='data/processed/features_real.csv')
     parser.add_argument('--model_name',     type=str,   default='draw_predictor_v2')
     parser.add_argument('--min_prob',       type=float, default=0.29)
-    parser.add_argument('--min_confidence', type=float, default=60)
+    parser.add_argument('--min_confidence', type=int,   default=60)
     parser.add_argument('--calibrate',      action='store_true')
     return parser.parse_args()
 

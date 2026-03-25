@@ -1,7 +1,13 @@
 """
 Feature Engineering for Real Football Data - v2
-New features added:
-  - odds_implied_draw_prob  (market wisdom as a direct feature)
+
+Generates 29 features per match:
+  - 28 model features (used by DrawPredictor)
+  - 1 extra: odds_implied_draw_prob (used in confidence score only,
+    deliberately excluded from the model to avoid market bias)
+
+New in v2:
+  - odds_implied_draw_prob  (market wisdom — for confidence scoring)
   - home_rest_days          (days since home team's last match)
   - away_rest_days          (days since away team's last match)
   - season_progress         (how far through the season we are)
@@ -19,6 +25,9 @@ class FeatureEngineer:
     """
     Feature engineering with caching and ELO persistence.
     v2: adds odds-implied probability, rest days, season stage.
+
+    Produces 29 feature columns. The model uses 28 of them;
+    odds_implied_draw_prob is stored for confidence scoring only.
     """
 
     def __init__(self, df, n_matches=5, elo_k=32, load_elo=False):
@@ -201,7 +210,7 @@ class FeatureEngineer:
         self.league_stats_cache[cache_key] = result
         return result
 
-    # ── NEW FEATURE #1: Rest days ────────────────────────────────────────────
+    # ── Rest days ────────────────────────────────────────────────────────────
     def calculate_rest_days(self, team, before_date):
         """
         Days since team's last match before this date.
@@ -228,7 +237,7 @@ class FeatureEngineer:
         self.rest_days_cache[cache_key] = result
         return result
 
-    # ── NEW FEATURE #2: Season progress ─────────────────────────────────────
+    # ── Season progress ─────────────────────────────────────────────────────
     def calculate_season_progress(self, league, date):
         """
         How far through the current season we are (0.0 = start, 1.0 = end).
@@ -251,20 +260,27 @@ class FeatureEngineer:
         self.season_cache[cache_key] = result
         return result
 
-    # ── NEW FEATURE #3: Odds-implied probability ─────────────────────────────
+    # ── Odds-implied probability ─────────────────────────────────────────────
     @staticmethod
     def calculate_odds_implied_prob(draw_odds):
         """
         Convert raw draw odds to implied probability.
         Removes bookmaker margin using simple normalization.
         Falls back to 0.25 if odds missing.
+
+        Note: this feature is generated for the dataset but is NOT used
+        by the model — it's used only in the confidence score at prediction
+        time. See DrawPredictor.ALLOWED_FEATURES for the model's 28 features.
         """
         if pd.isna(draw_odds) or draw_odds <= 0:
             return 0.25
         return 1.0 / draw_odds
 
     def engineer_features_for_match(self, match_idx):
-        """Engineer all features for a single match — now 29 features."""
+        """
+        Engineer all features for a single match.
+        Returns 29 feature columns (28 for model + odds_implied_draw_prob).
+        """
 
         match = self.df.loc[match_idx]
 
@@ -294,14 +310,14 @@ class FeatureEngineer:
         day_of_week  = date.weekday()
         is_weekend   = 1 if day_of_week >= 5 else 0
 
-        # ── NEW: Rest days ───────────────────────────────────────────────────
+        # Rest days
         home_rest_days = self.calculate_rest_days(home_team, date)
         away_rest_days = self.calculate_rest_days(away_team, date)
 
-        # ── NEW: Season progress ─────────────────────────────────────────────
+        # Season progress
         season_progress = self.calculate_season_progress(league, date)
 
-        # ── NEW: Odds-implied probability ────────────────────────────────────
+        # Odds-implied probability (stored but not used by model)
         draw_odds = match.get('draw_odds', np.nan)
         odds_implied_draw_prob = self.calculate_odds_implied_prob(draw_odds)
 
@@ -345,7 +361,7 @@ class FeatureEngineer:
             'day_of_week': day_of_week,
             'is_weekend':  is_weekend,
 
-            # ── NEW features (4) ─────────────────────────────────────────────
+            # New features (4) — 3 for model + 1 for confidence scoring only
             'home_rest_days':          home_rest_days,
             'away_rest_days':          away_rest_days,
             'season_progress':         season_progress,
@@ -358,7 +374,8 @@ class FeatureEngineer:
         """Create features for all matches with progress tracking"""
 
         print("\n" + "="*70)
-        print("ENGINEERING FEATURES - v2 (29 features)")
+        print("ENGINEERING FEATURES - v2")
+        print("  29 columns total: 28 model features + odds_implied_draw_prob")
         print("="*70)
         print(f"\n  New features: home_rest_days, away_rest_days, "
               f"season_progress, odds_implied_draw_prob")
@@ -412,7 +429,7 @@ class FeatureEngineer:
 
 def parse_arguments():
     parser = argparse.ArgumentParser(
-        description='Feature Engineering v2 - 29 features',
+        description='Feature Engineering v2 - 29 columns (28 model + 1 confidence)',
         formatter_class=argparse.ArgumentDefaultsHelpFormatter
     )
     parser.add_argument('--n_matches',   type=int,  default=5)
@@ -427,7 +444,8 @@ def main():
     args = parse_arguments()
 
     print("\n" + "="*70)
-    print("⚽ FEATURE ENGINEERING v2 - 29 FEATURES")
+    print("⚽ FEATURE ENGINEERING v2")
+    print("  29 columns: 28 model features + odds_implied_draw_prob")
     print("="*70)
     print(f"\n⚙️  Config:")
     print(f"  Form window:       {args.n_matches} matches")
@@ -461,14 +479,18 @@ def main():
     output_path.parent.mkdir(parents=True, exist_ok=True)
     features_df.to_csv(output_path, index=False)
 
+    # Count model features vs total columns
+    meta_cols     = {'date', 'home_team', 'away_team', 'league', 'home_goals', 'away_goals', 'is_draw', 'draw_odds'}
+    feature_cols  = [c for c in features_df.columns if c not in meta_cols]
+
     print("\n" + "="*70)
     print("✅ FEATURE ENGINEERING COMPLETE!")
     print("="*70)
     print(f"\n📊 DATASET:")
-    print(f"  Total matches: {len(features_df):,}")
-    print(f"  Date range:    {features_df['date'].min().date()} → {features_df['date'].max().date()}")
-    print(f"  Draw rate:     {features_df['is_draw'].mean():.1%}")
-    print(f"  Features:      {len([c for c in features_df.columns if c not in ['date','home_team','away_team','league','home_goals','away_goals','is_draw','draw_odds']])}")
+    print(f"  Total matches:    {len(features_df):,}")
+    print(f"  Date range:       {features_df['date'].min().date()} → {features_df['date'].max().date()}")
+    print(f"  Draw rate:        {features_df['is_draw'].mean():.1%}")
+    print(f"  Feature columns:  {len(feature_cols)} (28 model + 1 confidence-only)")
 
     print(f"\n  New feature stats:")
     print(f"  home_rest_days:         avg {features_df['home_rest_days'].mean():.1f} days")
