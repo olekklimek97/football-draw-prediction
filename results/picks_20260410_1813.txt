@@ -1,0 +1,44 @@
+DRAW PREDICTIONS
+Generated: Friday, 10 April 2026 at 18:13
+==================================================
+
+#1  Santa Clara vs Rio Ave
+    Date:        Sat 11 Apr
+    League:      Primeira Liga
+    Confidence:  100/100
+    Probability: 54%
+    Odds:        3.34
+    Edge:        +24.5%
+
+#2  AZ Alkmaar vs Heerenveen
+    Date:        Sun 12 Apr
+    League:      Eredivisie
+    Confidence:  99/100
+    Probability: 50%
+    Odds:        4.28
+    Edge:        +26.7%
+
+#3  Mainz vs Freiburg
+    Date:        Sun 12 Apr
+    League:      Bundesliga
+    Confidence:  99/100
+    Probability: 53%
+    Odds:        3.14
+    Edge:        +21.4%
+
+#4  Alverca vs Casa Pia
+    Date:        Sun 12 Apr
+    League:      Primeira Liga
+    Confidence:  99/100
+    Probability: 52%
+    Odds:        3.22
+    Edge:        +21.1%
+
+#5  Atalanta vs Juventus
+    Date:        Sat 11 Apr
+    League:      Serie A
+    Confidence:  98/100
+    Probability: 50%
+    Odds:        3.34
+    Edge:        +19.8%
+

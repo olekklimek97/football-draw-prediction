@@ -2,6 +2,9 @@
 Real Football Data Downloader - 7 SEASONS VERSION
 Downloads historical data from football-data.co.uk
 10 leagues, seasons 2019-20 through 2025-26
+
+Completed seasons: cached forever (never re-downloaded)
+Current season: re-downloaded if local file is older than 3 days
 """
 import pandas as pd
 import requests
@@ -9,6 +12,10 @@ from pathlib import Path
 from datetime import datetime
 import time
 import numpy as np
+
+
+# Ile dni trzymać plik bieżącego sezonu zanim odświeżymy
+CURRENT_SEASON_MAX_AGE_DAYS = 3
 
 
 def download_csv(url, save_path):
@@ -65,14 +72,17 @@ def download_historical_data():
         '2526',  # 2025-26 (current)
     ]
 
+    current_season = seasons[-1]
     base_url = "https://www.football-data.co.uk/mmz4281"
 
     downloaded = 0
     failed     = 0
     skipped    = 0
+    refreshed  = 0
 
     print(f"\n📥 Target: {len(leagues)} leagues × {len(seasons)} seasons = {len(leagues) * len(seasons)} files")
     print(f"📅 Seasons: {seasons[0][:2]}/{seasons[0][2:]} → {seasons[-1][:2]}/{seasons[-1][2:]}")
+    print(f"🔄 Current season ({current_season}): re-download if file older than {CURRENT_SEASON_MAX_AGE_DAYS} days")
     print()
 
     for season in seasons:
@@ -83,9 +93,26 @@ def download_historical_data():
             save_path = raw_dir / filename
 
             if save_path.exists():
-                print(f"  ⊘ {name:30s} (already exists)")
-                skipped += 1
-                continue
+                # Bieżący sezon — sprawdź wiek pliku
+                if season == current_season:
+                    file_age_days = (datetime.now() - datetime.fromtimestamp(save_path.stat().st_mtime)).days
+                    if file_age_days >= CURRENT_SEASON_MAX_AGE_DAYS:
+                        print(f"  🔄 {name:30s} (current season, {file_age_days}d old — refreshing)")
+                        if download_csv(url, save_path):
+                            refreshed += 1
+                        else:
+                            failed += 1
+                        time.sleep(0.3)
+                        continue
+                    else:
+                        print(f"  ⊘ {name:30s} (current season, {file_age_days}d old — fresh enough)")
+                        skipped += 1
+                        continue
+                else:
+                    # Zakończony sezon — nigdy nie pobieraj ponownie
+                    print(f"  ⊘ {name:30s} (completed season)")
+                    skipped += 1
+                    continue
 
             print(f"  ↓ {name:30s} ", end='')
             if download_csv(url, save_path):
@@ -97,6 +124,7 @@ def download_historical_data():
 
     print(f"\n" + "="*70)
     print(f"✓ Downloaded: {downloaded} new files")
+    print(f"🔄 Refreshed: {refreshed} current season files")
     print(f"⊘ Skipped:    {skipped} existing files")
     print(f"✗ Failed:     {failed} files")
     if failed > 0:

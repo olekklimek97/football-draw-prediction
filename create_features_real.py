@@ -216,7 +216,10 @@ class FeatureEngineer:
         Days since team's last match before this date.
         Short rest (< 4 days) correlates with more draws due to fatigue.
         Typical week = 7 days. Returns 7 as default if no history.
-        Capped at 21 days (longer rest has no additional effect).
+        Capped at 14 days — anything longer (international breaks, etc.)
+        has no meaningful tactical effect and would distort predictions.
+        Previous cap of 21 caused ALL matches after international breaks
+        to get inflated draw probabilities (matchday 1 bug).
         """
         cache_key = self.get_cache_key('rest', team, before_date)
         if cache_key in self.rest_days_cache:
@@ -232,7 +235,7 @@ class FeatureEngineer:
         else:
             last_match_date = team_matches['date'].max()
             days = (before_date - last_match_date).days
-            result = min(days, 21)  # Cap at 21
+            result = min(days, 14)  # Cap at 14 (international breaks = 14)
 
         self.rest_days_cache[cache_key] = result
         return result

@@ -1,0 +1,44 @@
+DRAW PREDICTIONS
+Generated: Friday, 03 April 2026 at 15:41
+==================================================
+
+#1  Hamburg vs Augsburg
+    Date:        Sat 04 Apr
+    League:      Bundesliga
+    Confidence:  100/100
+    Probability: 53%
+    Odds:        3.41
+    Edge:        +23.5%
+
+#2  Antalyaspor vs Eyupspor
+    Date:        Sun 05 Apr
+    League:      Super Lig
+    Confidence:  99/100
+    Probability: 53%
+    Odds:        3.02
+    Edge:        +19.5%
+
+#3  Brest vs Rennes
+    Date:        Sat 04 Apr
+    League:      Ligue 1
+    Confidence:  98/100
+    Probability: 53%
+    Odds:        3.42
+    Edge:        +23.3%
+
+#4  Kasimpasa vs Kayserispor
+    Date:        Sat 04 Apr
+    League:      Super Lig
+    Confidence:  98/100
+    Probability: 54%
+    Odds:        3.36
+    Edge:        +23.8%
+
+#5  Rio Ave vs Alverca
+    Date:        Sat 04 Apr
+    League:      Primeira Liga
+    Confidence:  98/100
+    Probability: 53%
+    Odds:        3.29
+    Edge:        +22.5%
+

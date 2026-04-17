@@ -283,10 +283,16 @@ def run_predictions(features_df, predictor):
     return df
 
 
-def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
-    """Apply quality filters with automatic fallback."""
+def filter_picks(df, min_prob, min_conf, min_odds, max_odds, max_picks=25):
+    """
+    Apply quality filters with a hard cap on total picks.
+    If more than max_picks pass all filters, only the top max_picks
+    by confidence are kept. This prevents the "everything passes" problem
+    that happened on matchday 1 after the international break.
+    """
     picks  = df.copy()
-    before = len(picks)
+    total  = len(picks)
+    before = total
 
     picks = picks[picks['prob_draw'] >= min_prob]
     print(f"   After prob filter     (≥{min_prob:.0%}):  {len(picks):3d}  (removed {before - len(picks)})")
@@ -318,7 +324,16 @@ def filter_picks(df, min_prob, min_conf, min_odds, max_odds):
         ]
         print(f"   After odds filter  ({min_odds:.1f}–{max_odds:.1f}):  {len(picks):3d}  (removed {before - len(picks)})")
 
-    return picks.sort_values('confidence', ascending=False)
+    picks = picks.sort_values('confidence', ascending=False)
+
+    # Hard cap — if too many pass, warn and trim
+    if len(picks) > max_picks:
+        print(f"   ⚠️  {len(picks)} picks passed filters ({len(picks)/total:.0%} of all matches)")
+        print(f"       This is too many — model may be over-predicting draws.")
+        print(f"       Keeping top {max_picks} by confidence.")
+        picks = picks.head(max_picks)
+
+    return picks
 
 
 def print_picks(picks, top_n, test_mode=False):

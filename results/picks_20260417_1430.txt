@@ -1,0 +1,44 @@
+DRAW PREDICTIONS
+Generated: Friday, 17 April 2026 at 14:30
+==================================================
+
+#1  Casa Pia vs Santa Clara
+    Date:        Sat 18 Apr
+    League:      Primeira Liga
+    Confidence:  99/100
+    Probability: 51%
+    Odds:        3.04
+    Edge:        +18.3%
+
+#2  Strasbourg vs Rennes
+    Date:        Sun 19 Apr
+    League:      Ligue 1
+    Confidence:  99/100
+    Probability: 52%
+    Odds:        3.60
+    Edge:        +24.6%
+
+#3  Ein Frankfurt vs RB Leipzig
+    Date:        Sat 18 Apr
+    League:      Bundesliga
+    Confidence:  98/100
+    Probability: 50%
+    Odds:        3.91
+    Edge:        +24.9%
+
+#4  Werder Bremen vs Hamburg
+    Date:        Sat 18 Apr
+    League:      Bundesliga
+    Confidence:  98/100
+    Probability: 52%
+    Odds:        3.55
+    Edge:        +23.9%
+
+#5  Roma vs Atalanta
+    Date:        Sat 18 Apr
+    League:      Serie A
+    Confidence:  98/100
+    Probability: 50%
+    Odds:        3.25
+    Edge:        +19.6%
+
