@@ -9,6 +9,13 @@ Usage: python diagnose_predictions.py
 import pandas as pd
 import numpy as np
 from pathlib import Path
+import sys
+
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
 
 
 def main():

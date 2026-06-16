@@ -1,0 +1,9 @@
+# Football draw prediction — środowisko (Python 3.14)
+# Wersje przypięte 2026-06-16 dla reprodukowalności walidacji.
+# Snapshot walidacji: data/frozen/MANIFEST.md (sha256 + baseline ROI).
+pandas==3.0.1
+numpy==2.4.2
+scikit-learn==1.8.0
+scipy==1.17.1
+requests==2.32.5
+joblib==1.5.3

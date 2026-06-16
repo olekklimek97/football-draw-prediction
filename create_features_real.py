@@ -19,6 +19,13 @@ from datetime import datetime, timedelta
 from collections import defaultdict
 import argparse
 import json
+import sys
+
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
 
 
 class FeatureEngineer:

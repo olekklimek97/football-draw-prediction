@@ -6,9 +6,9 @@ ML system for predicting football draws across 10 European leagues. Built as a p
 
 The system trains a gradient boosting classifier on ~21,000 historical matches to predict draws — one of the hardest outcomes to forecast in football. Draws are inherently noisy (~26% baseline across all matches), so the goal isn't perfect prediction, but identifying matches where the model's draw probability exceeds what bookmaker odds imply, creating positive expected value (+EV) bets.
 
-**Validation results:** 37.1% accuracy on 280 picks across 56 weeks, +9.7% ROI after 12% Polish betting tax.
+**Validation results:** 37.0% accuracy on 284 picks (top-5 per week, odds 3.0–4.0), **+8.9% ROI after 12% Polish betting tax**. Exact numbers and the frozen data snapshot (sha256) live in [`data/frozen/MANIFEST.md`](data/frozen/MANIFEST.md) for reproducibility.
 
-**Live results (5 matchdays, 35 bets):** 31% accuracy, -6% ROI. Variance is significant at this sample size — performance ranges from -41% to +67% per matchday.
+**Live results (legacy strategy, settled):** 49 recommended picks across 5 matchdays, 28.6% accuracy, **−15.4% ROI per unit after tax**. These came from the earlier "show 25, pick manually" approach — *not* the validated top-5 strategy that live now emits. Per-matchday swings were large (−100% to +63%). Live performance is now tracked in a settled bet journal (`bet_journal.csv`) that separates real CORE stakes from paper-traded picks 6–10.
 
 ## How It Works
 
@@ -28,13 +28,15 @@ The system trains a gradient boosting classifier on ~21,000 historical matches t
    - **Fallback:** football-data.co.uk fixtures.csv
    - **Last resort:** manual CSV file (`data/raw/upcoming_fixtures_manual.csv`)
 
-5. **`predict_upcoming.py`** — Runs predictions on upcoming fixtures, applies filters (probability ≥29%, confidence ≥60, odds 3.0-4.5), and outputs the top picks ranked by confidence.
+5. **`predict_upcoming.py`** — Runs predictions on upcoming fixtures, then applies the validated strategy: weekly top-10 by confidence within odds 3.0–4.0, split into **5 CORE** picks (real stake) and **5 PAPER** picks (tracked, not bet). A feature-schema guard fails loudly if features drift from the trained model.
+
+6. **`settle_results.py`** — After matches finish, settles the bet journal (`bet_journal.csv`) against actual results and reports ROI per strategy and tier (CORE vs PAPER), after 12% tax.
 
 ## Key Design Decisions
 
-- **Train on all 10 leagues, filter at prediction time.** Excluding weak leagues from training reduced accuracy by ~15% in early experiments. The model needs broad data to learn general patterns; profitable leagues are selected later.
+- **Train on all 10 leagues, *select* (not pre-filter) at prediction time.** Excluding weak leagues from training reduced accuracy by ~15% in early experiments. Pre-filtering leagues *before* selection also hurt ROI (measured: 6 leagues +5.3% vs all 10 +7.9% after tax) by narrowing the weekly shortlist.
 
-- **Active leagues:** Serie A, Ligue 1, Bundesliga, Eredivisie, Primeira Liga, La Liga (Italy and France are strongest; Portugal and Spain borderline). Excluded due to negative validation ROI: Premier League, Belgian Pro League, Greek Super League, Turkish Süper Lig.
+- **Selection pool: all 10 leagues.** The weekly top-N picks the best matches from the full pool; the model rarely surfaces weak-league games, and at the top-N level they don't drag ROI. Earlier per-league exclusions ("Ligue 1 +68%") were overfitting to 4–28-pick samples.
 
 - **Bookmaker odds are NOT a model feature.** Using `odds_implied_draw_prob` as input introduces market bias. Odds are used only post-prediction for the confidence/edge calculation.
 
@@ -47,6 +49,9 @@ The system trains a gradient boosting classifier on ~21,000 historical matches t
 Requirements: Python 3.8+, pandas, numpy, scikit-learn, requests.
 
 ```bash
+# 0. Install dependencies (pinned versions)
+pip install -r requirements.txt
+
 # 1. Download historical data (~17 MB across 70 CSV files)
 python download_real_data.py
 
@@ -59,6 +64,9 @@ python train_real_model.py
 # 4. Fetch upcoming fixtures and run predictions
 python fetch_upcoming_matches.py
 python predict_upcoming.py
+
+# 5. After matches finish: settle the bet journal and print ROI
+python settle_results.py
 ```
 
 Optional: Create `config.json` with The Odds API key for primary fixture source:
@@ -70,17 +78,22 @@ Optional: Create `config.json` with The Odds API key for primary fixture source:
 
 ```
 football-draw-agent/
+├── requirements.txt            # Pinned dependency versions
 ├── download_real_data.py       # Step 1: pull historical data
 ├── create_features_real.py     # Step 2: engineer 28 features
 ├── train_real_model.py         # Step 3: train + validate
 ├── fetch_upcoming_matches.py   # Step 4: fetch fixtures
-├── predict_upcoming.py         # Step 5: predict + filter picks
+├── predict_upcoming.py         # Step 5: predict + select CORE/PAPER picks
+├── settle_results.py           # Step 6: settle bet journal + ROI report
+├── bet_journal.py              # Bet journal: append, settle, report
 ├── models/
 │   └── draw_predictor.py       # Model wrapper class
 ├── data/                       # Generated by pipeline (gitignored)
 │   ├── raw/historical/         # CSV files per league/season
 │   ├── processed/              # Engineered features + ELO ratings
-│   └── cache/                  # Fixture cache
+│   ├── frozen/                 # Immutable validation snapshot + MANIFEST
+│   ├── cache/                  # Fixture cache
+│   └── bet_journal.csv         # Settled bet log (local)
 └── results/                    # Predictions + validation stats (gitignored)
 ```
 

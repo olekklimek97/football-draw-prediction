@@ -18,6 +18,12 @@ from datetime import datetime
 import argparse
 import sys
 
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+
 # ====================== CONFIG ======================
 MODEL_NAME      = 'draw_predictor_v2'
 HISTORICAL_DATA = 'data/raw/all_matches_real.csv'
@@ -560,6 +566,9 @@ def main():
 
     if len(picks) > 0:
         save_picks(picks, args.top_n, test_mode=args.test)
+        if not args.test:
+            import bet_journal
+            bet_journal.append_picks(picks, strategy='validated_C')
 
     print("\n✅ Done!")
     input("\nPress ENTER to exit...")

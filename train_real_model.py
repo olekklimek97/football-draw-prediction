@@ -8,6 +8,13 @@ import numpy as np
 from pathlib import Path
 from datetime import datetime
 import argparse
+import sys
+
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
 
 from models.draw_predictor import DrawPredictor
 from sklearn.calibration import CalibratedClassifierCV

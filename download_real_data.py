@@ -12,6 +12,13 @@ from pathlib import Path
 from datetime import datetime
 import time
 import numpy as np
+import sys
+
+if sys.platform == 'win32':
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
 
 
 # Ile dni trzymać plik bieżącego sezonu zanim odświeżymy
