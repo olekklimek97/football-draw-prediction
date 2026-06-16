@@ -21,22 +21,31 @@ import sys
 # ====================== CONFIG ======================
 MODEL_NAME      = 'draw_predictor_v2'
 HISTORICAL_DATA = 'data/raw/all_matches_real.csv'
-MIN_CONFIDENCE  = 60
-MIN_PROBABILITY = 0.29
+MIN_CONFIDENCE  = 60     # próg z walidacji — nie wiąże, selekcja robi top-N
+MIN_PROBABILITY = 0.29   # próg z walidacji — nie wiąże
 MIN_ODDS        = 3.0
-MAX_ODDS        = 4.5
-TOP_N_PICKS     = 25     # Pokazujemy wszystkie, wybieramy ręcznie
+MAX_ODDS        = 4.0     # zawężone z 4.5: pasmo 4.0-4.5 to szum (+1pp ROI)
+TOTAL_PICKS     = 10     # top-10/tydzień (ścieżka C: 5 CORE + 5 PAPER)
+CORE_PICKS      = 5      # pozycje 1-5: realna stawka
+STAKE_PLN       = 2.0    # płaska stawka na pick CORE; PAPER = 0 (tylko dziennik)
 # ====================================================
 
-# Ligi do predykcji — tylko te z pozytywnym lub neutralnym ROI w walidacji
-# Wykluczone: England (-22%), Belgium (-8%), Greece (-42%), Turkey (-22%)
+# Pula selekcji = wszystkie 10 lig (zgodnie z walidacją: +7.9% po podatku).
+# NIE filtrujemy lig przed selekcją — tygodniowy top-N sam wybiera najlepsze
+# mecze z pełnej puli. Obcinanie do 6 lig zawężało czołówkę i obniżało ROI
+# (zmierzone: 6 lig +5.3% vs 10 lig +7.9%). Komentarze per-liga z poprzedniej
+# wersji ("Ligue 1 +68%") były dopasowaniem do szumu (n=4-28 picków).
 ACTIVE_LEAGUES = [
-    'Serie A',        # +50% ROI
-    'Ligue 1',        # +68% ROI
-    'Bundesliga',     # +24% ROI
-    'Eredivisie',     # +22% ROI
-    'Primeira Liga',  # -2% ROI (borderline)
-    'La Liga',        # -1% ROI (borderline)
+    'Premier League',
+    'La Liga',
+    'Bundesliga',
+    'Serie A',
+    'Ligue 1',
+    'Eredivisie',
+    'Primeira Liga',
+    'Super Lig',
+    'Super League',
+    'Pro League',
 ]
 
 # Mapowanie nazw lig: fixture format → historical data format
@@ -270,37 +279,76 @@ def run_predictions(features_df, predictor):
     return df
 
 
-def filter_picks(df, min_prob, min_conf, min_odds, max_odds, max_picks=25):
+def validate_feature_schema(predictor, features_df):
     """
-    Filtrowanie predykcji. Hard cap na max_picks żeby uniknąć
-    sytuacji "wszystko przechodzi" po przerwie reprezentacyjnej.
+    Strażnik schematu — głośny błąd, ZANIM model policzy bzdury.
+    Sprawdza: (1) wszystkie cechy modelu obecne, (2) cap rest_days zgodny
+    z treningiem (≤14). Klasa błędu rest_days 21→14 raz już uderzyła w ROI —
+    tu pada jawnie, zamiast po cichu zatruwać predykcje.
     """
-    picks  = df.copy()
-    total  = len(picks)
-    before = total
+    missing = [f for f in predictor.feature_columns if f not in features_df.columns]
+    if missing:
+        print(f"\n❌ SCHEMAT CECH: brak {len(missing)} cech modelu: {missing}")
+        sys.exit(1)
 
-    picks = picks[picks['prob_draw'] >= min_prob]
+    for col in ('home_rest_days', 'away_rest_days'):
+        if col in features_df.columns and features_df[col].max() > 14:
+            print(f"\n❌ SCHEMAT CECH: {col} max={features_df[col].max():.0f} > 14 "
+                  f"(cap treningu). Feature engineering rozjechał się z modelem — STOP.")
+            sys.exit(1)
+
+    print(f"✓ Schemat cech OK ({len(predictor.feature_columns)} cech, rest_days ≤14)")
+
+
+def filter_picks(df, min_prob, min_conf, min_odds, max_odds,
+                 total_picks=TOTAL_PICKS, core_picks=CORE_PICKS):
+    """
+    Selekcja zgodna z walidacją (train_real_model.select_top_picks_weekly):
+    filtr prob/confidence/okno kursów → grupowanie po tygodniu ISO →
+    top-N po confidence w każdym tygodniu.
+
+    Ścieżka C: pozycje 1..{core} = CORE (realna stawka),
+    pozycje {core+1}..{total} = PAPER (tylko dziennik, stawka 0).
+    Zwraca picki z kolumnami: week, rank_in_week, tier, stake.
+    """
+    picks = df.copy()
+
+    before = len(picks)
+    picks  = picks[picks['prob_draw'] >= min_prob]
     print(f"   After prob filter     (≥{min_prob:.0%}):  {len(picks):3d}  (removed {before - len(picks)})")
 
     before = len(picks)
     picks  = picks[picks['confidence'] >= min_conf]
     print(f"   After confidence filter (≥{int(min_conf)}):  {len(picks):3d}  (removed {before - len(picks)})")
 
-    if picks['draw_odds'].notna().any():
-        before = len(picks)
-        picks  = picks[
-            picks['draw_odds'].isna() |
-            ((picks['draw_odds'] >= min_odds) & (picks['draw_odds'] <= max_odds))
-        ]
-        print(f"   After odds filter  ({min_odds:.1f}–{max_odds:.1f}):  {len(picks):3d}  (removed {before - len(picks)})")
+    # Zwalidowana strategia WYMAGA kursów w oknie — bez kursów nie ma value-betu
+    before = len(picks)
+    picks  = picks[picks['draw_odds'].notna() &
+                   (picks['draw_odds'] >= min_odds) &
+                   (picks['draw_odds'] <= max_odds)]
+    print(f"   After odds filter  ({min_odds:.1f}–{max_odds:.1f}):  {len(picks):3d}  (removed {before - len(picks)})")
 
-    picks = picks.sort_values('confidence', ascending=False)
+    if len(picks) == 0:
+        for c in ['week', 'rank_in_week', 'tier', 'stake']:
+            picks[c] = pd.Series(dtype='object')
+        return picks
 
-    if len(picks) > max_picks:
-        print(f"   ⚠️  {len(picks)} picks passed filters ({len(picks)/total:.0%} of all matches)")
-        print(f"       Keeping top {max_picks} by confidence.")
-        picks = picks.head(max_picks)
+    # Grupowanie po tygodniu ISO + top-N po confidence (jak w walidacji)
+    picks['week'] = pd.to_datetime(picks['date']).dt.to_period('W').astype(str)
+    selected = []
+    for _, g in picks.groupby('week'):
+        g = g.sort_values('confidence', ascending=False).head(total_picks).copy()
+        g['rank_in_week'] = range(1, len(g) + 1)
+        selected.append(g)
+    picks = pd.concat(selected, ignore_index=True)
 
+    picks['tier']  = np.where(picks['rank_in_week'] <= core_picks, 'CORE', 'PAPER')
+    picks['stake'] = np.where(picks['tier'] == 'CORE', STAKE_PLN, 0.0)
+    picks = picks.sort_values(['week', 'rank_in_week']).reset_index(drop=True)
+
+    n_core  = int((picks['tier'] == 'CORE').sum())
+    n_paper = int((picks['tier'] == 'PAPER').sum())
+    print(f"   Selected: {n_core} CORE (stawka {STAKE_PLN:.0f} PLN) + {n_paper} PAPER (dziennik)")
     return picks
 
 
@@ -317,15 +365,29 @@ def print_picks(picks, top_n, test_mode=False):
         print("\n  No picks passed the filters today.")
         return
 
-    for rank, (_, row) in enumerate(picks.head(top_n).iterrows(), 1):
+    def _print_row(row):
         date_str = pd.Timestamp(row['date']).strftime('%a %d %b')
         odds_str = f"{row['draw_odds']:.2f}" if pd.notna(row.get('draw_odds')) else "N/A"
         edge_str = f"{row['edge']*100:+.1f}%" if pd.notna(row.get('edge')) else "N/A"
-
-        print(f"\n  #{rank}  {row['home_team']} vs {row['away_team']}")
+        print(f"\n  #{int(row['rank_in_week'])}  {row['home_team']} vs {row['away_team']}")
         print(f"       📅 {date_str}  |  🏆 {row['league']}")
         print(f"       🎯 Confidence: {row['confidence']:.0f}/100  |  📊 Prob: {row['prob_draw']:.0%}")
-        print(f"       💰 Odds: {odds_str}  |  📈 Edge: {edge_str}")
+        print(f"       💰 Odds: {odds_str}  |  📈 Edge: {edge_str}  |  💵 Stawka: {row['stake']:.0f} PLN")
+
+    for wk in sorted(picks['week'].unique()):
+        wk_picks = picks[picks['week'] == wk]
+        core     = wk_picks[wk_picks['tier'] == 'CORE']
+        paper    = wk_picks[wk_picks['tier'] == 'PAPER']
+
+        print(f"\n  ══ Tydzień {wk} ══")
+        print(f"\n  ✅ CORE — OBSTAW ({len(core)} × {STAKE_PLN:.0f} PLN):")
+        for _, row in core.iterrows():
+            _print_row(row)
+
+        if len(paper) > 0:
+            print(f"\n  📒 PAPER — TYLKO DZIENNIK, nie obstawiaj ({len(paper)}):")
+            for _, row in paper.iterrows():
+                _print_row(row)
 
     print("\n" + "="*65)
 
@@ -341,7 +403,11 @@ def save_picks(picks, top_n, test_mode=False):
     all_path = results_dir / f'{prefix}all_predictions_{ts}.csv'
     txt_path = results_dir / f'{prefix}picks_{ts}.txt'
 
-    picks.head(top_n).to_csv(csv_path, index=False)
+    # CSV gotowy do dziennika zakładów (Faza 2 — bet_journal.csv)
+    journal_cols = ['date', 'week', 'league', 'home_team', 'away_team',
+                    'draw_odds', 'prob_draw', 'confidence', 'edge',
+                    'rank_in_week', 'tier', 'stake']
+    picks[[c for c in journal_cols if c in picks.columns]].to_csv(csv_path, index=False)
     picks.to_csv(all_path, index=False)
 
     with open(txt_path, 'w', encoding='utf-8') as f:
@@ -351,16 +417,18 @@ def save_picks(picks, top_n, test_mode=False):
             f.write("MODE: TEST (past fixtures)\n")
         f.write("="*50 + "\n\n")
 
-        for rank, (_, row) in enumerate(picks.head(top_n).iterrows(), 1):
+        for _, row in picks.iterrows():
             odds_str = f"{row['draw_odds']:.2f}" if pd.notna(row.get('draw_odds')) else "N/A"
             edge_str = f"{row['edge']*100:+.1f}%" if pd.notna(row.get('edge')) else "N/A"
-            f.write(f"#{rank}  {row['home_team']} vs {row['away_team']}\n")
+            f.write(f"[{row['tier']}] #{int(row['rank_in_week'])}  "
+                    f"{row['home_team']} vs {row['away_team']}\n")
             f.write(f"    Date:        {pd.Timestamp(row['date']).strftime('%a %d %b')}\n")
             f.write(f"    League:      {row['league']}\n")
             f.write(f"    Confidence:  {row['confidence']:.0f}/100\n")
             f.write(f"    Probability: {row['prob_draw']:.0%}\n")
             f.write(f"    Odds:        {odds_str}\n")
-            f.write(f"    Edge:        {edge_str}\n\n")
+            f.write(f"    Edge:        {edge_str}\n")
+            f.write(f"    Stake:       {row['stake']:.0f} PLN ({row['tier']})\n\n")
 
     print(f"\n💾 Picks saved to:")
     print(f"   {txt_path}")
@@ -375,20 +443,19 @@ def main():
     parser.add_argument('--min_prob', type=float, default=MIN_PROBABILITY)
     parser.add_argument('--min_odds', type=float, default=MIN_ODDS)
     parser.add_argument('--max_odds', type=float, default=MAX_ODDS)
-    parser.add_argument('--top_n',    type=int,   default=TOP_N_PICKS)
+    parser.add_argument('--top_n',    type=int,   default=TOTAL_PICKS)
     parser.add_argument('--no_cache', action='store_true')
     parser.add_argument('--model',    type=str,   default=MODEL_NAME)
     args = parser.parse_args()
 
     model_name = args.model
-    excluded = "England/Belgium/Greece/Turkey"
 
     print("\n" + "="*65)
     print("⚽ DRAW PREDICTION SYSTEM v3")
     print("="*65)
     print(f"\n⚙️  Settings:")
     print(f"   Model:           {model_name}")
-    print(f"   Active leagues:  {len(ACTIVE_LEAGUES)} ({excluded} excluded)")
+    print(f"   League pool:     {len(ACTIVE_LEAGUES)} (pełna pula — selekcja: top-{TOTAL_PICKS}/tydz., {CORE_PICKS} CORE)")
     print(f"   Min confidence:  {args.min_conf}/100")
     print(f"   Min probability: {args.min_prob:.0%}")
     print(f"   Odds range:      {args.min_odds:.1f} – {args.max_odds:.1f}")
@@ -466,6 +533,8 @@ def main():
     features_df = calculate_features_for_upcoming(fixtures, historical_df, elo_ratings)
     if features_df is None:
         sys.exit(1)
+
+    validate_feature_schema(predictor, features_df)
 
     # ── STEP 6: Run predictions ─────────────────────────────────────────
     print(f"\n{'─'*65}")
